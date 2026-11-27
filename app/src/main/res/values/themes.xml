@@ -1,0 +1,6 @@
+<resources>
+    <style name="Theme.Rubills" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:windowBackground">#FFF7FBF6</item>
+    </style>
+</resources>
