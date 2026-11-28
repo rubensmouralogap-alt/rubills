@@ -127,3 +127,9 @@ button { cursor: pointer; }
 .pin-dots i { width: 14px; height: 14px; border-radius: 7px; border: 2px solid var(--primary); }
 .pin-dots i.f { background: var(--primary); }
 @media (min-width: 700px) { .content, .center { max-width: 640px; width: 100%; margin: 0 auto; } }
+
+.amount-input { font-size: 36px !important; font-weight: 800; text-align: center; min-height: 72px; letter-spacing: -.5px; }
+.money:has(.amount-input)::before { font-size: 20px; }
+.amount-input.pos { color: var(--income); }
+.item.sched { opacity: .75; }
+.item.sched .amt { font-style: italic; }

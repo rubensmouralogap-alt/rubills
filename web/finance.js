@@ -228,6 +228,11 @@ const sum = (arr, f) => arr.reduce((a, x) => a + f(x), 0);
 
 export class Finance {
   constructor(data, today) {
+    // Agendados (data futura) não contam em nada até serem confirmados.
+    this.allTx = data.transactions;
+    this.scheduled = data.transactions.filter((t) => t.scheduled);
+    this.scheduledDue = this.scheduled.filter((t) => t.epochDay <= today).sort((a, b) => a.epochDay - b.epochDay);
+    data = { ...data, transactions: data.transactions.filter((t) => !t.scheduled) };
     this.data = data; this.today = today;
     this.payday = paydaySpec(data.settings);
     this.cycle = cycleOf(today, this.payday);

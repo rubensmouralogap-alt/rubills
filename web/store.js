@@ -81,8 +81,15 @@ export class Store {
   }
 
   // ---------------------------------------------------------------- M2
-  addEntry(e) {
+  /** Data futura vira agendamento: não mexe no saldo até ser confirmado. */
+  addEntry(e, today = null) {
     const day = e.date;
+    if (today != null && day > today) {
+      this.addTx({ kind: e.isIncome ? Kind.INCOME : Kind.EXPENSE, value: e.value, epochDay: day, competenceDay: day,
+        categoryId: e.categoryId, description: e.description, cardId: e.cardId ?? null,
+        installments: e.installments > 1 ? e.installments : 0, scheduled: true, schedFixed: !!e.fixed });
+      return this.save();
+    }
     if (e.isIncome) {
       this.addTx({ kind: Kind.INCOME, value: e.value, epochDay: day, competenceDay: day, categoryId: e.categoryId, description: e.description });
       return this.save();
@@ -125,6 +132,12 @@ export class Store {
       this.data.invoices.push(inv);
     }
     return inv;
+  }
+  /** Confirma um agendamento: vira um lançamento normal na data agendada. */
+  confirmScheduled(t, value) {
+    this.data.transactions = this.data.transactions.filter((x) => x.id !== t.id);
+    this.addEntry({ isIncome: t.kind === Kind.INCOME, value, date: t.epochDay, categoryId: t.categoryId, description: t.description,
+      cardId: t.cardId, installments: Math.max(1, t.installments), fixed: !!t.schedFixed });
   }
   updateTx(t) { const i = this.data.transactions.findIndex((x) => x.id === t.id); if (i >= 0) this.data.transactions[i] = t; this.save(); }
   deleteTx(t) {

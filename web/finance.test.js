@@ -76,3 +76,13 @@ t('businessDaysAndMask', () => {
   assert.equal(F.maskMoney('1'), '0,01'); assert.equal(F.maskMoney(''), '');
   assert.equal(F.parseMoney(F.maskMoney('123456789')), 123456789);
 });
+t('scheduledIgnoredUntilConfirmed', () => {
+  const today = d('2026-11-27');
+  const base = { settings: { onboarded: true, monthlyIncome: 300000, payday: 5, paydayBusiness: true, rule: 'Gastos:70;Poupanças:30*' },
+    categories: [], fixed: [], goals: [], cards: [], invoices: [], plans: [] };
+  const mk = (o) => ({ id: 1, kind: 'EXPENSE', value: 5000, epochDay: d('2026-11-30'), competenceDay: d('2026-11-30'), categoryId: null,
+    description: '', cardId: null, invoiceId: null, groupId: null, installment: 0, installments: 0, fixedId: null, goalId: null, tag: '', ...o });
+  const f = new F.Finance({ ...base, transactions: [mk({ id: 1, kind: 'OPENING', value: 100000, epochDay: today, competenceDay: today }), mk({ id: 2, scheduled: true })] }, today);
+  assert.equal(f.balance, 100000); assert.equal(f.health().spent, 0); assert.equal(f.scheduled.length, 1); assert.equal(f.scheduledDue.length, 0);
+  assert.equal(new F.Finance({ ...base, transactions: [mk({ scheduled: true })] }, d('2026-11-30')).scheduledDue.length, 1);
+});

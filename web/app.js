@@ -198,17 +198,15 @@ function Onboarding() {
 function Home(f) {
   const hl = f.health(); const b = f.budget(); const plan = f.planFor(f.cycle); const today = f.today;
   const alerts = [];
-  if (!plan) {
-    const inc = moneyInput(f.data.settings.monthlyIncome);
-    alerts.push(card({ title: 'Abrir o mês', tone: 'primary' },
-      h('span', {}, `O salário deste ciclo (${fmtShort(f.cycle.start)} a ${fmtShort(f.cycle.end)}) já caiu? Confirme o valor:`),
-      inc, h('button', { class: 'btn', onclick: () => {
-        const v = moneyVal(inc); if (!(v > 0)) return toast('Informe a renda.');
-        store.openMonth(f.cycle, v, today); go('plan');
-      } }, 'Recebi o salário')));
-  } else if (plan.status === PlanStatus.PENDING) {
+  if (plan && plan.status === PlanStatus.PENDING) {
     alerts.push(card({ title: 'Seu plano do mês está esperando', tone: 'primary', onclick: () => go('plan') },
       h('span', {}, 'Veja quanto guardar em cada meta e confirme.')));
+  }
+  if (f.scheduledDue.length) {
+    alerts.push(card({ title: 'Agendados para confirmar' },
+      f.scheduledDue.map((t) => h('div', { class: 'row', style: 'align-items:center;cursor:pointer', onclick: () => confirmScheduled(f, t) },
+        h('span', {}, `${txTitle(f, t)} · ${fmtShort(t.epochDay)}`),
+        h('span', { class: 'v' }, h('b', {}, $m(t.value)), ' ', h('span', { class: 'hint' }, 'Confirmar ›'))))));
   }
   f.invoicesToConfirm.forEach((inv) => {
     const c = f.card(inv.cardId); const isToday = inv.dueEpoch === today;
@@ -265,10 +263,11 @@ function Home(f) {
 
 // =================================================================== M2 lançamento
 function Entry(f) {
-  let digits = ''; let income = false; let installments = 1;
+  let income = false; let installments = 1;
   const cards = f.data.cards.filter((c) => !c.archived);
-  const amount = h('div', { class: 'amount' }, $m(0));
-  const value = () => Number(digits || '0');
+  const amountWrap = moneyInput(0, { class: 'input amount-input', 'aria-label': 'Valor', enterkeyhint: 'done' });
+  const amountIn = amountWrap.querySelector('input');
+  const value = () => moneyVal(amountWrap) ?? 0;
   const desc = textInput('', { placeholder: 'Ex.: almoço, Uber, farmácia' });
   const date = dateInput(F.todayEd());
   const cat = categoryChips(f, null);
@@ -276,6 +275,7 @@ function Entry(f) {
   const instLabel = h('b', {}, '1×');
   const instInfo = h('span', { class: 'muted small' });
   const hint = h('span', { class: 'hint' });
+  const schedHint = h('span', { class: 'hint' });
   const pay = chips([{ value: null, label: 'Saldo (débito/Pix)' }, ...cards.map((c) => ({ value: c.id, label: `💳 ${c.name}` }))], null, () => update());
   const fixedRow = h('label', { class: 'check' }, fixedBox, h('span', {}, 'Despesa fixa (repete todo mês)'));
   const expenseOnly = h('div', { style: 'display:flex;flex-direction:column;gap:10px' },
@@ -286,7 +286,7 @@ function Entry(f) {
         h('button', { class: 'chip', type: 'button', onclick: () => { if (installments < 48) installments++; update(); } }, '+'))),
     instInfo, hint, fixedRow);
   const details = h('div', { style: 'display:none;flex-direction:column;gap:10px' },
-    field('Descrição', desc), field('Data', date), h('span', { class: 'label' }, 'Categoria'), cat.el, expenseOnly);
+    field('Descrição', desc), h('span', { class: 'label' }, 'Categoria'), cat.el, expenseOnly);
   const toggle = h('button', { class: 'btn ghost', type: 'button', onclick: () => {
     const open = details.style.display === 'none'; details.style.display = open ? 'flex' : 'none';
     toggle.textContent = open ? 'Esconder detalhes' : 'Mais detalhes (opcional)';
@@ -294,48 +294,62 @@ function Entry(f) {
   const typeChips = chips([{ value: false, label: 'Gasto' }, { value: true, label: 'Entrada' }], false, (v) => { income = v; update(); });
   const save = h('button', { class: 'btn', disabled: true }, 'Salvar');
   const title = h('h1', {}, 'Novo gasto');
+  const dateEd = () => (date.value ? F.isoToEd(date.value) : F.todayEd());
 
   function update() {
-    amount.textContent = $m(value()); amount.className = `amount${income ? ' pos' : ''}`;
+    amountIn.classList.toggle('pos', income);
     title.textContent = income ? 'Nova entrada' : 'Novo gasto';
     expenseOnly.style.display = income ? 'none' : 'flex';
     instLabel.textContent = `${installments}×`;
     const cardSel = cards.find((c) => c.id === pay.get());
     instInfo.textContent = installments > 1 && value() > 0 ? `${installments}× de ${$m(F.split(value(), installments).at(-1))}` : '';
     if (cardSel) {
-      const s = F.slots(F.isoToEd(date.value || F.edToIso(F.todayEd())), cardSel.bestDay, cardSel.dueDay, 1)[0];
-      hint.textContent = `Vai cair na fatura que vence em ${fmtDate(s.due)}${installments > 1 ? ' (1ª parcela)' : ''}.`;
+      const sl = F.slots(dateEd(), cardSel.bestDay, cardSel.dueDay, 1)[0];
+      hint.textContent = `Vai cair na fatura que vence em ${fmtDate(sl.due)}${installments > 1 ? ' (1ª parcela)' : ''}.`;
     } else hint.textContent = installments > 1 ? 'A 1ª parcela sai do saldo agora; as demais viram conta fixa nos próximos meses.' : '';
     fixedRow.style.display = !cardSel && installments === 1 ? 'flex' : 'none';
+    const future = dateEd() > F.todayEd();
+    schedHint.textContent = future ? `Data futura: fica agendado para ${fmtDate(dateEd())} e só entra no saldo quando você confirmar nesse dia.` : '';
+    save.textContent = future ? 'Agendar' : 'Salvar';
     save.disabled = value() <= 0;
   }
+  amountIn.addEventListener('input', update);
+  amountIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); if (!save.disabled) save.click(); } });
   date.addEventListener('change', update);
-  const press = (k) => {
-    if (k === '⌫') digits = digits.slice(0, -1);
-    else if (digits.length < 10) digits = (digits + k).replace(/^0+/, '');
-    update();
-  };
   save.addEventListener('click', () => {
     const cardSel = cards.find((c) => c.id === pay.get());
+    const future = dateEd() > F.todayEd();
     store.addEntry({
-      isIncome: income, value: value(), date: F.isoToEd(date.value || F.edToIso(F.todayEd())), categoryId: cat.get(),
+      isIncome: income, value: value(), date: dateEd(), categoryId: cat.get(),
       description: desc.value.trim(), cardId: income ? null : (cardSel?.id ?? null), installments: income ? 1 : installments,
       fixed: !income && !cardSel && installments === 1 && fixedBox.checked,
-    });
-    toast('Lançado!'); back();
+    }, F.todayEd());
+    toast(future ? 'Agendado!' : 'Lançado!'); back();
   });
   const s = h('div', { class: 'screen' },
     h('header', { class: 'topbar' }, h('button', { class: 'icon-btn', onclick: back, 'aria-label': 'Voltar' }, '‹'), title),
-    h('main', { class: 'content' }, typeChips.el, amount, toggle, details,
-      h('div', { class: 'entry-actions' },
-        h('div', { class: 'keypad' }, ['1', '2', '3', '4', '5', '6', '7', '8', '9', '00', '0', '⌫'].map((k) =>
-          h('button', { type: 'button', onclick: () => press(k) }, k))), save)));
+    h('main', { class: 'content' }, typeChips.el, amountWrap, field('Data', date), schedHint, toggle, details, save));
   update();
+  setTimeout(() => amountIn.focus(), 60);
   return s;
 }
 
+/** Confirmar um lançamento agendado quando a data chega. */
+function confirmScheduled(f, t) {
+  const val = moneyInput(t.value);
+  const cd = f.card(t.cardId);
+  modal('Confirmar lançamento agendado', h('div', { style: 'display:flex;flex-direction:column;gap:10px' },
+    h('span', {}, `${txTitle(f, t)} · agendado para ${fmtDate(t.epochDay)}${cd ? ` · 💳 ${cd.name}` : ''}${t.installments > 1 ? ` · ${t.installments}×` : ''}`),
+    field('Valor que aconteceu', val),
+    h('span', { class: 'small muted' }, t.kind === Kind.INCOME ? 'Ao confirmar, o valor entra no saldo.' : cd ? 'Ao confirmar, a compra entra na fatura do cartão.' : 'Ao confirmar, o valor sai do saldo.'),
+    h('button', { class: 'btn danger', type: 'button', onclick: () => confirmModal('Não aconteceu?', 'O agendamento será excluído.', 'Excluir', () => store.deleteTx(t)) }, 'Não aconteceu (excluir)')), [
+    { label: 'Depois', kind: 'secondary' },
+    { label: 'Confirmar', onClick: () => { const v = moneyVal(val); if (!(v > 0)) { toast('Informe o valor.'); return false; } store.confirmScheduled(t, v); toast('Confirmado.'); return true; } },
+  ]);
+}
+
 // =================================================================== M9 extrato
-const FILTERS = [['all', 'Todos'], ['expense', 'Gastos'], ['income', 'Entradas'], ['goal', 'Metas'], ['card', 'Cartão'], ['uncat', 'Sem categoria']];
+const FILTERS = [['all', 'Todos'], ['expense', 'Gastos'], ['income', 'Entradas'], ['sched', 'Agendados'], ['goal', 'Metas'], ['card', 'Cartão'], ['uncat', 'Sem categoria']];
 let historyCycle = null;
 
 function txTitle(f, t) {
@@ -348,8 +362,10 @@ function txItem(f, t, onclick) {
   const c = f.category(t.categoryId); const cd = f.card(t.cardId);
   const positive = [Kind.INCOME, Kind.OPENING, Kind.GOAL_WITHDRAW].includes(t.kind) ? true : (t.kind === Kind.EXPENSE && t.cardId != null ? null : false);
   const em = c ? c.emoji : t.goalId != null ? '🎯' : t.kind === Kind.CARD_PAYMENT ? '💳' : (t.kind === Kind.INCOME || t.kind === Kind.OPENING) ? '💰' : '❔';
-  const extra = [fmtShort(t.epochDay), cd ? `💳 ${cd.name}` : null, t.installments > 0 ? `${t.installment}/${t.installments}` : null, t.fixedId != null ? 'fixa' : null].filter(Boolean).join(' · ');
-  return h('div', { class: 'item', onclick },
+  const extra = [t.scheduled ? (t.epochDay <= f.today ? '⏳ confirmar' : '⏳ agendado') : null, fmtShort(t.epochDay), cd ? `💳 ${cd.name}` : null,
+    t.scheduled ? (t.installments > 1 ? `${t.installments}×` : null) : (t.installments > 0 ? `${t.installment}/${t.installments}` : null),
+    t.fixedId != null ? 'fixa' : null].filter(Boolean).join(' · ');
+  return h('div', { class: `item${t.scheduled ? ' sched' : ''}`, onclick },
     h('span', { class: 'em' }, em),
     h('div', { class: 'mid' }, h('div', { class: 't' }, txTitle(f, t)), h('div', { class: 's' }, extra)),
     h('span', { class: `amt${positive === true ? ' pos' : positive === null ? ' muted' : ''}` }, `${positive === true ? '+ ' : positive === false ? '− ' : ''}${$m(t.value)}`));
@@ -361,12 +377,13 @@ function History(f, filter) {
   let catFilter = null;
   const listEl = h('div', { class: 'list' });
   const draw = () => {
-    const list = f.data.transactions.filter((t) => (filter === 'uncat' || F.inCycle(c, t.competenceDay)) && ({
+    const list = f.allTx.filter((t) => (filter === 'uncat' || F.inCycle(c, t.competenceDay)) && ({
+      sched: !!t.scheduled,
       expense: t.kind === Kind.EXPENSE, income: t.kind === Kind.INCOME || t.kind === Kind.OPENING, goal: t.goalId != null,
-      card: t.cardId != null, uncat: t.kind === Kind.EXPENSE && t.categoryId == null && t.tag === Tag.NONE,
+      card: t.cardId != null, uncat: t.kind === Kind.EXPENSE && t.categoryId == null && t.tag === Tag.NONE && !t.scheduled,
     }[filter] ?? true) && (catFilter == null || t.categoryId === catFilter))
       .sort((a, b) => b.competenceDay - a.competenceDay || b.id - a.id);
-    listEl.replaceChildren(...(list.length ? list.map((t) => txItem(f, t, () => editTx(f, t))) : [empty('Nenhum lançamento aqui.')]));
+    listEl.replaceChildren(...(list.length ? list.map((t) => txItem(f, t, () => (t.scheduled && t.epochDay <= f.today ? confirmScheduled(f, t) : editTx(f, t)))) : [empty('Nenhum lançamento aqui.')]));
     listEl.style.display = '';
   };
   const typeChips = chips(FILTERS.map(([v, l]) => ({ value: v, label: l })), filter, (v) => go(`history?f=${v}`));
@@ -386,7 +403,7 @@ function History(f, filter) {
 
 function editTx(f, t) {
   const isGroup = t.groupId != null && t.cardId != null;
-  const canEditDate = t.cardId == null && t.fixedId == null && t.goalId == null && t.tag === Tag.NONE;
+  const canEditDate = !!t.scheduled || (t.cardId == null && t.fixedId == null && t.goalId == null && t.tag === Tag.NONE);
   const val = moneyInput(t.value); const desc = textInput(t.description);
   const cat = categoryChips(f, t.categoryId); const date = dateInput(t.epochDay);
   const body = h('div', { style: 'display:flex;flex-direction:column;gap:10px' },
@@ -400,6 +417,7 @@ function editTx(f, t) {
     { label: 'Salvar', onClick: () => {
       const v = moneyVal(val); if (v == null || v === 0) { toast('Valor inválido.'); return false; }
       const day = canEditDate ? F.isoToEd(date.value) : null;
+      if (t.scheduled && day != null && day <= f.today) { toast('Para uma data de hoje ou passada, use "Confirmar".'); }
       store.updateTx({ ...t, value: v, description: desc.value.trim(), categoryId: cat.get(),
         epochDay: day ?? t.epochDay, competenceDay: day ?? t.competenceDay });
       return true;
@@ -648,7 +666,8 @@ function Plan(f) {
   }
   const view = screen({ title: 'Plano do mês', backBtn: true },
     h('span', { class: 'muted' }, `${fmtDate(cycle.start)} a ${fmtDate(cycle.end)}`),
-    !plan ? card({ tone: 'primary' }, h('span', {}, 'Abra o mês na tela inicial ("Recebi o salário") para confirmar a renda deste ciclo. Abaixo está uma prévia com a renda cadastrada.')) : null,
+    !plan ? card({ onclick: () => go('settings') }, h('span', {}, 'O salário deste mês ainda não foi registrado. Abaixo está uma prévia com a renda cadastrada.'),
+      h('span', { class: 'hint' }, 'Registrar salário ›')) : null,
     card({ title: 'Regra de divisão' }, ruleChips,
       Rules.parse(b.rule).map((band) => row(`${band.name} (${band.percent}%)${band.savings ? ' · poupança' : ''}`, $m(Math.floor(b.income * band.percent / 100))))),
     card({ title: 'Quanto sobra para gastar' },
@@ -790,27 +809,45 @@ function More() {
     ['📌', 'Despesas fixas', 'fixed', 'Contas do mês, pagas e a pagar'],
     ['🔄', 'Conferir saldo', 'check', 'Corrigir o saldo com o valor do banco'],
     ['🏷️', 'Categorias', 'categories', 'Criar e editar setores de gasto'],
-    ['⚙️', 'Renda e dia do salário', 'settings', 'Configurações gerais'],
+    ['💰', 'Salário', 'settings', 'Registrar o salário do mês, renda e dia útil'],
     ['🔒', 'Bloqueio com PIN', 'security', 'Pedir um PIN para abrir o app'],
     ['💾', 'Backup e exportação', 'backup', 'Salvar, restaurar e exportar CSV'],
   ];
   return screen({ title: 'Mais', tab: 'more' },
     h('div', { class: 'list' }, items.map(([e, t, r, s]) => h('div', { class: 'item', onclick: () => go(r) },
       h('span', { class: 'em' }, e), h('div', { class: 'mid' }, h('div', { class: 't' }, t), h('div', { class: 's' }, s)), h('span', { class: 'muted' }, '›')))),
-    h('p', { class: 'small muted', style: 'text-align:center' }, 'Rubills web 1.1 · seus dados ficam só neste aparelho'));
+    h('p', { class: 'small muted', style: 'text-align:center' }, 'Rubills web 1.2 · seus dados ficam só neste aparelho'));
 }
 
 function SettingsView(f) {
   const s = f.data.settings; const inc = moneyInput(s.monthlyIncome); const pay = paydayPicker(s.payday, s.paydayBusiness);
-  return screen({ title: 'Renda e dia do salário', backBtn: true },
-    field('Renda mensal', inc), pay.el,
-    h('span', { class: 'small muted' }, 'O mês do Rubills começa no dia em que o salário cai.'),
-    h('button', { class: 'btn', onclick: () => {
-      const i = moneyVal(inc);
-      if (!(i > 0) || !pay.valid()) return toast('Confira a renda e o dia do salário.');
-      const p = pay.get();
-      store.saveSettings({ monthlyIncome: i, payday: p.day, paydayBusiness: p.business }); toast('Salvo.'); back();
-    } }, 'Salvar'));
+  const plan = f.planFor(f.cycle);
+  const salaryTx = f.data.transactions.find((t) => t.tag === Tag.SALARY && t.competenceDay === f.cycle.start);
+  let monthCard;
+  if (plan && salaryTx) {
+    monthCard = card({ title: 'Salário deste mês' }, row('Recebido', $m(salaryTx.value), { b: true }), row('Registrado em', fmtDate(salaryTx.epochDay)),
+      h('span', { class: 'small muted' }, `Mês de ${fmtDate(f.cycle.start)} a ${fmtDate(f.cycle.end)}.`));
+  } else {
+    const got = moneyInput(s.monthlyIncome);
+    monthCard = card({ title: 'Salário deste mês' },
+      h('span', { class: 'small muted' }, `Mês de ${fmtDate(f.cycle.start)} a ${fmtDate(f.cycle.end)}. Quando o salário cair, registre aqui: ele entra no saldo e abre o plano do mês.`),
+      field('Valor recebido', got),
+      h('button', { class: 'btn', onclick: () => {
+        const v = moneyVal(got); if (!(v > 0)) return toast('Informe o valor.');
+        store.openMonth(f.cycle, v, F.todayEd()); toast('Salário registrado.'); go('plan');
+      } }, 'Registrar salário recebido'));
+  }
+  return screen({ title: 'Salário', backBtn: true },
+    monthCard,
+    card({ title: 'Renda e dia do salário' },
+      field('Renda mensal', inc), pay.el,
+      h('span', { class: 'small muted' }, 'O mês do Rubills começa no dia em que o salário cai.'),
+      h('button', { class: 'btn secondary', onclick: () => {
+        const i = moneyVal(inc);
+        if (!(i > 0) || !pay.valid()) return toast('Confira a renda e o dia do salário.');
+        const p = pay.get();
+        store.saveSettings({ monthlyIncome: i, payday: p.day, paydayBusiness: p.business }); toast('Salvo.');
+      } }, 'Salvar')));
 }
 
 function download(name, text, type) {
