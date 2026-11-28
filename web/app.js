@@ -28,8 +28,16 @@ const card = (opts, ...kids) => h('div', {
 const row = (l, v, o = {}) => h('div', { class: 'row' }, h('span', { class: 'l' }, l), h('span', { class: `v${o.b ? ' b' : ''}${o.cls ? ` ${o.cls}` : ''}` }, v));
 const bar = (frac, color) => h('div', { class: 'bar' }, h('i', { style: `width:${Math.round(Math.min(1, Math.max(0, frac)) * 100)}%;${color ? `background:${color}` : ''}` }));
 const field = (label, input) => h('label', { class: 'field' }, h('span', {}, label), input);
-const moneyInput = (cents, attrs = {}) => h('div', { class: 'money' },
-  h('input', { class: 'input', inputmode: 'decimal', autocomplete: 'off', placeholder: '0,00', value: cents ? toInput(cents) : '', ...attrs }));
+/** Campo de dinheiro: digite só números, a vírgula entra sozinha (3277 → 32,77). */
+function moneyInput(cents, attrs = {}) {
+  const inp = h('input', { class: 'input', inputmode: 'numeric', autocomplete: 'off', placeholder: '0,00', value: cents ? toInput(cents) : '', ...attrs });
+  inp.addEventListener('input', () => {
+    const v = F.maskMoney(inp.value);
+    if (v !== inp.value) { inp.value = v; try { inp.setSelectionRange(v.length, v.length); } catch { /* ok */ } }
+  });
+  inp.addEventListener('focus', () => setTimeout(() => { try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch { /* ok */ } }, 0));
+  return h('div', { class: 'money' }, inp);
+}
 const moneyVal = (wrap) => parseMoney(wrap.querySelector('input').value);
 const textInput = (value, attrs = {}) => h('input', { class: 'input', value: value ?? '', autocomplete: 'off', ...attrs });
 const dayInput = (value, attrs = {}) => h('input', { class: 'input', inputmode: 'numeric', maxlength: '2', value: value ?? '', ...attrs });
@@ -143,20 +151,42 @@ function render() {
 store.onChange(() => { document.getElementById('modal-root').innerHTML = ''; render(); });
 window.addEventListener('hashchange', () => { document.getElementById('modal-root').innerHTML = ''; render(); });
 
+/** Pergunta do dia do salário: N-ésimo dia útil (padrão) ou dia fixo do mês. */
+function paydayPicker(day, business) {
+  let mode = business !== false;
+  const num = dayInput(String(day ?? 5));
+  const label = h('span', {});
+  const preview = h('span', { class: 'small hint' });
+  const upd = () => {
+    label.textContent = mode ? 'Seu salário cai em qual dia útil do mês?' : 'Em que dia do mês o salário cai?';
+    const n = Number(num.value);
+    if (!(n >= 1 && n <= (mode ? 23 : 31))) { preview.textContent = ''; return; }
+    const [y, m] = F.ymd(F.todayEd()); const [y2, m2] = F.addMonths(y, m, 1);
+    const spec = { day: n, business: mode };
+    preview.textContent = `${F.paydayLabel(spec)}: ${fmtDate(F.paydayIn(y, m, spec))} neste mês e ${fmtDate(F.paydayIn(y2, m2, spec))} no próximo.`;
+  };
+  const kind = chips([{ value: true, label: 'Dia útil' }, { value: false, label: 'Dia fixo do mês' }], mode, (v) => { mode = v; upd(); });
+  num.addEventListener('input', upd); upd();
+  const el = h('div', { class: 'field' }, label, kind.el, num, preview,
+    h('span', { class: 'small muted' }, 'Dias úteis: segunda a sexta, sem feriados nacionais, Carnaval, Sexta-feira Santa e Corpus Christi.'));
+  return { el, get: () => ({ day: Number(num.value), business: mode }), valid: () => { const n = Number(num.value); return n >= 1 && n <= (mode ? 23 : 31); } };
+}
+
 // =================================================================== M1 primeiro uso
 function Onboarding() {
-  const inc = moneyInput(0); const bal = moneyInput(0); const pay = dayInput('5');
+  const inc = moneyInput(0); const bal = moneyInput(0); const pay = paydayPicker(5, true);
   const standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   return h('div', { class: 'center' },
     h('p', { class: 'brand' }, 'Rubills'),
     h('p', { style: 'margin:0;font-size:18px' }, 'Suas finanças, do seu jeito. Vamos começar com três números.'),
-    field('Quanto você ganha por mês', inc), field('Quanto tem hoje na conta', bal), field('Dia em que o salário cai', pay),
+    field('Quanto você ganha por mês', inc), field('Quanto tem hoje na conta', bal), pay.el,
     h('p', { class: 'muted small', style: 'margin:0' }, 'Seus dados ficam só neste aparelho. Nada é enviado para a internet.'),
     h('button', { class: 'btn', onclick: () => {
-      const i = moneyVal(inc); const b = moneyVal(bal) ?? 0; const p = Number(pay.value);
+      const i = moneyVal(inc); const b = moneyVal(bal) ?? 0;
       if (!(i > 0)) return toast('Informe sua renda.');
-      if (!(p >= 1 && p <= 31)) return toast('Dia do salário entre 1 e 31.');
-      store.completeOnboarding(i, b, p, F.todayEd());
+      if (!pay.valid()) return toast('Confira o dia do salário.');
+      const p = pay.get();
+      store.completeOnboarding(i, b, p.day, F.todayEd(), p.business);
     } }, 'Começar'),
     !standalone ? card({ tone: 'tertiary' }, h('b', {}, 'Dica para o iPhone'),
       h('span', { class: 'small' }, 'No Safari, toque em Compartilhar (□↑) → "Adicionar à Tela de Início". O Rubills vira um app e funciona sem internet.')) : null,
@@ -767,18 +797,19 @@ function More() {
   return screen({ title: 'Mais', tab: 'more' },
     h('div', { class: 'list' }, items.map(([e, t, r, s]) => h('div', { class: 'item', onclick: () => go(r) },
       h('span', { class: 'em' }, e), h('div', { class: 'mid' }, h('div', { class: 't' }, t), h('div', { class: 's' }, s)), h('span', { class: 'muted' }, '›')))),
-    h('p', { class: 'small muted', style: 'text-align:center' }, 'Rubills web 1.0 · seus dados ficam só neste aparelho'));
+    h('p', { class: 'small muted', style: 'text-align:center' }, 'Rubills web 1.1 · seus dados ficam só neste aparelho'));
 }
 
 function SettingsView(f) {
-  const s = f.data.settings; const inc = moneyInput(s.monthlyIncome); const pay = dayInput(String(s.payday));
+  const s = f.data.settings; const inc = moneyInput(s.monthlyIncome); const pay = paydayPicker(s.payday, s.paydayBusiness);
   return screen({ title: 'Renda e dia do salário', backBtn: true },
-    field('Renda mensal', inc), field('Dia em que o salário cai', pay),
-    h('span', { class: 'small muted' }, 'O mês do Rubills começa no dia do salário.'),
+    field('Renda mensal', inc), pay.el,
+    h('span', { class: 'small muted' }, 'O mês do Rubills começa no dia em que o salário cai.'),
     h('button', { class: 'btn', onclick: () => {
-      const i = moneyVal(inc); const p = Number(pay.value);
-      if (!(i > 0) || !(p >= 1 && p <= 31)) return toast('Confira a renda e o dia (1 a 31).');
-      store.saveSettings({ monthlyIncome: i, payday: p }); toast('Salvo.'); back();
+      const i = moneyVal(inc);
+      if (!(i > 0) || !pay.valid()) return toast('Confira a renda e o dia do salário.');
+      const p = pay.get();
+      store.saveSettings({ monthlyIncome: i, payday: p.day, paydayBusiness: p.business }); toast('Salvo.'); back();
     } }, 'Salvar'));
 }
 

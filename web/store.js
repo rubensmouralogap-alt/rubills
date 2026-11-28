@@ -1,11 +1,11 @@
 // Dados do Rubills, guardados só neste navegador (localStorage).
 // Operações equivalentes ao Repository.kt do app Android.
-import { Kind, Tag, InvoiceStatus, PlanStatus, cycleOf, nextCycle, slots, split, ymd, fmtDate } from './finance.js';
+import { Kind, Tag, InvoiceStatus, PlanStatus, cycleOf, nextCycle, slots, split, ymd, fmtDate, paydaySpec } from './finance.js';
 
 const KEY = 'rubills.v1';
 
 export const emptyData = () => ({
-  settings: { onboarded: false, monthlyIncome: 0, payday: 5, rule: 'Gastos:70;Poupanças:30*' },
+  settings: { onboarded: false, monthlyIncome: 0, payday: 5, paydayBusiness: true, rule: 'Gastos:70;Poupanças:30*' },
   categories: [], transactions: [], fixed: [], goals: [], cards: [], invoices: [], plans: [],
   nextId: 1, pinHash: null,
 });
@@ -28,6 +28,22 @@ export class Store {
     try { const raw = localStorage.getItem(KEY); this.data = raw ? { ...emptyData(), ...JSON.parse(raw) } : emptyData(); }
     catch { this.data = emptyData(); }
     try { navigator.storage?.persist?.(); } catch { /* opcional */ }
+    // versão anterior não tinha "dia útil": passa a usar dia útil e realinha os meses já abertos
+    if (this.data.settings.paydayBusiness === undefined) {
+      const old = { day: this.data.settings.payday, business: false };
+      this.data.settings.paydayBusiness = true;
+      this.realign(old);
+      localStorage.setItem(KEY, JSON.stringify(this.data));
+    }
+  }
+  /** Ao mudar o dia do salário, move os planos e salários já registrados para o novo início do mês. */
+  realign(oldSpec) {
+    const spec = paydaySpec(this.data.settings);
+    const map = (start) => cycleOf(cycleOf(start, oldSpec).start + 10, spec).start;
+    const seen = new Set();
+    this.data.plans = this.data.plans.map((p) => ({ ...p, cycleStart: map(p.cycleStart) }))
+      .filter((p) => (seen.has(p.cycleStart) ? false : seen.add(p.cycleStart)));
+    this.data.transactions.forEach((t) => { if (t.tag === Tag.SALARY) t.competenceDay = map(t.competenceDay); });
   }
   onChange(f) { this.listeners.push(f); }
   save() {
@@ -38,15 +54,21 @@ export class Store {
   addTx(o) { const t = tx({ ...o, id: this.id() }); this.data.transactions.push(t); return t; }
 
   // ---------------------------------------------------------------- M1
-  completeOnboarding(income, balance, payday, today) {
+  completeOnboarding(income, balance, payday, today, business = true) {
     const d = this.data;
     if (!d.categories.length) DEFAULT_CATEGORIES.forEach(([name, emoji, color], i) =>
       d.categories.push({ id: this.id(), name, emoji, color, archived: false, sort: i }));
-    d.settings = { ...d.settings, onboarded: true, monthlyIncome: income, payday };
+    d.settings = { ...d.settings, onboarded: true, monthlyIncome: income, payday, paydayBusiness: business };
     if (balance !== 0) this.addTx({ kind: Kind.OPENING, value: balance, epochDay: today, competenceDay: today, description: 'Saldo inicial' });
     this.save();
   }
-  saveSettings(s) { this.data.settings = { ...this.data.settings, ...s }; this.save(); }
+  saveSettings(s) {
+    const old = paydaySpec(this.data.settings);
+    this.data.settings = { ...this.data.settings, ...s };
+    const now = paydaySpec(this.data.settings);
+    if (old.day !== now.day || old.business !== now.business) this.realign(old);
+    this.save();
+  }
 
   openMonth(cycle, income, today) {
     this.addTx({ kind: Kind.INCOME, value: income, epochDay: today, competenceDay: cycle.start, description: 'Salário', tag: Tag.SALARY });
@@ -65,7 +87,7 @@ export class Store {
       this.addTx({ kind: Kind.INCOME, value: e.value, epochDay: day, competenceDay: day, categoryId: e.categoryId, description: e.description });
       return this.save();
     }
-    const payday = this.data.settings.payday;
+    const payday = paydaySpec(this.data.settings);
     const nextStart = nextCycle(cycleOf(day, payday), payday).start;
     const [, , dom] = ymd(day);
     const card = e.cardId != null ? this.data.cards.find((c) => c.id === e.cardId) : null;
@@ -216,7 +238,7 @@ export class Store {
     const arr = (x) => (Array.isArray(x) ? x : []);
     const s = r.settings || {};
     return {
-      settings: { onboarded: s.onboarded ?? true, monthlyIncome: s.monthlyIncome ?? 0, payday: s.payday ?? 5, rule: s.rule || 'Gastos:70;Poupanças:30*' },
+      settings: { onboarded: s.onboarded ?? true, monthlyIncome: s.monthlyIncome ?? 0, payday: s.payday ?? 5, paydayBusiness: s.paydayBusiness ?? true, rule: s.rule || 'Gastos:70;Poupanças:30*' },
       categories: arr(r.categories), transactions: arr(r.transactions).map((t) => tx(t)), fixed: arr(r.fixed),
       goals: arr(r.goals).map((g) => ({ emoji: '🎯', priority: 2, archived: false, deadlineDay: null, ...g })),
       cards: arr(r.cards).map((c) => ({ creditLimit: null, color: 0xFF6750A4, archived: false, ...c })),

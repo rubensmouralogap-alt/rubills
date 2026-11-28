@@ -48,7 +48,14 @@ export function parseMoney(input) {
   const v = Math.round(parseFloat(s) * 100);
   return neg ? -v : v;
 }
-export const toInput = (cents) => { const a = Math.abs(cents); return `${cents < 0 ? '-' : ''}${Math.floor(a / 100)},${pad(a % 100)}`; };
+export const toInput = (cents) => fmtMoney(cents).replace('R$ ', '');
+/** Máscara de digitação: só números, os dois últimos são centavos (3277 → 32,77). */
+export function maskMoney(text) {
+  const neg = String(text).trim().startsWith('-');
+  const digits = String(text).replace(/\D/g, '').replace(/^0+/, '').slice(0, 12);
+  if (!digits) return neg ? '-' : '';
+  return (neg ? '-' : '') + toInput(Number(digits));
+}
 export const fmtPct = (x) => `${Math.round(x * 100)}%`;
 export const ceilDiv = (a, b) => (b <= 0 || a <= 0) ? 0 : Math.ceil(a / b);
 
@@ -76,15 +83,54 @@ export const Rules = {
   },
 };
 
+// ------------------------------------------------------------------ dias úteis (feriados nacionais)
+/** Domingo de Páscoa (algoritmo de Meeus/Jones/Butcher). */
+export function easter(y) {
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4;
+  const f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31), day = ((h + l - 7 * m + 114) % 31) + 1;
+  return ed(y, month, day);
+}
+const holidayCache = {};
+/** Feriados nacionais e dias sem expediente bancário (Carnaval, Sexta-feira Santa, Corpus Christi). */
+export function holidays(y) {
+  if (holidayCache[y]) return holidayCache[y];
+  const p = easter(y);
+  const set = new Set([
+    ed(y, 1, 1), ed(y, 4, 21), ed(y, 5, 1), ed(y, 9, 7), ed(y, 10, 12), ed(y, 11, 2), ed(y, 11, 15), ed(y, 11, 20), ed(y, 12, 25),
+    p - 48, p - 47, p - 2, p + 60,
+  ]);
+  holidayCache[y] = set;
+  return set;
+}
+/** Seg. a sex., fora feriados. 01/01/1970 foi quinta-feira. */
+export const isBusinessDay = (e) => { const wd = ((e % 7) + 7 + 4) % 7; return wd >= 1 && wd <= 5 && !holidays(ymd(e)[0]).has(e); };
+/** N-ésimo dia útil do mês (se não existir, o último dia útil). */
+export function nthBusinessDay(y, m, n) {
+  let count = 0; let last = null;
+  for (let d = 1; d <= dim(y, m); d++) {
+    const e = ed(y, m, d);
+    if (isBusinessDay(e)) { count++; last = e; if (count === Math.max(1, n)) return e; }
+  }
+  return last ?? ed(y, m, dim(y, m));
+}
+
 // ------------------------------------------------------------------ ciclo do mês
+/** payday: número (dia fixo do mês) ou { day, business } (N-ésimo dia útil). */
+export const paydaySpec = (settings) => ({ day: settings.payday, business: settings.paydayBusiness !== false });
+export const paydayIn = (y, m, payday) => (typeof payday === 'object' && payday.business
+  ? nthBusinessDay(y, m, payday.day) : dayIn(y, m, typeof payday === 'object' ? payday.day : payday));
+export const paydayLabel = (payday) => (payday.business ? `${payday.day}º dia útil` : `dia ${payday.day}`);
+
 /** O mês começa no dia do salário. */
 export function cycleOf(e, payday) {
   const [y, m] = ymd(e);
-  const thisMonth = dayIn(y, m, payday);
+  const thisMonth = paydayIn(y, m, payday);
   let start;
-  if (e >= thisMonth) start = thisMonth; else { const [py, pm] = addMonths(y, m, -1); start = dayIn(py, pm, payday); }
+  if (e >= thisMonth) start = thisMonth; else { const [py, pm] = addMonths(y, m, -1); start = paydayIn(py, pm, payday); }
   const [sy, sm] = ymd(start); const [ny, nm] = addMonths(sy, sm, 1);
-  return { start, end: dayIn(ny, nm, payday) - 1 };
+  return { start, end: paydayIn(ny, nm, payday) - 1 };
 }
 export const prevCycle = (c, payday) => cycleOf(c.start - 1, payday);
 export const nextCycle = (c, payday) => cycleOf(c.end + 1, payday);
@@ -183,7 +229,7 @@ const sum = (arr, f) => arr.reduce((a, x) => a + f(x), 0);
 export class Finance {
   constructor(data, today) {
     this.data = data; this.today = today;
-    this.payday = data.settings.payday;
+    this.payday = paydaySpec(data.settings);
     this.cycle = cycleOf(today, this.payday);
     this.balance = sum(data.transactions, (t) => {
       switch (t.kind) {

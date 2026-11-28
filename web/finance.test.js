@@ -62,3 +62,17 @@ t('healthAndBalance', () => {
   assert.equal(f.balance, 67000);
   const h = f.health(); assert.equal(h.free, 210000); assert.equal(h.spent, 38000); assert.equal(h.level, 'OK');
 });
+t('businessDaysAndMask', () => {
+  assert.equal(F.easter(2026), d('2026-04-05')); assert.equal(F.easter(2027), d('2027-03-28'));
+  assert.equal(F.nthBusinessDay(2026, 11, 5), d('2026-11-09')); // 02/11 Finados
+  assert.equal(F.nthBusinessDay(2026, 12, 5), d('2026-12-07'));
+  assert.equal(F.nthBusinessDay(2027, 1, 5), d('2027-01-08')); // 01/01 feriado
+  assert.equal(F.nthBusinessDay(2027, 2, 6), d('2027-02-10')); // Carnaval 08 e 09/02
+  assert.equal(F.isBusinessDay(d('2027-03-26')), false); // Sexta-feira Santa
+  const c = F.cycleOf(d('2026-11-27'), { day: 5, business: true });
+  assert.equal(c.start, d('2026-11-09')); assert.equal(c.end, d('2026-12-06'));
+  assert.equal(F.cycleOf(d('2026-11-27'), { day: 5, business: false }).start, d('2026-11-05'));
+  assert.equal(F.maskMoney('3277'), '32,77'); assert.equal(F.maskMoney('327755'), '3.277,55');
+  assert.equal(F.maskMoney('1'), '0,01'); assert.equal(F.maskMoney(''), '');
+  assert.equal(F.parseMoney(F.maskMoney('123456789')), 123456789);
+});
