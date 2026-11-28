@@ -401,3 +401,96 @@ export function periodSummary(txs, from, to) {
     scheduledIncome: sum(sched.filter((t) => t.kind === Kind.INCOME), (t) => t.value),
     scheduledExpense: sum(sched.filter((t) => t.kind === Kind.EXPENSE), (t) => t.value) };
 }
+
+// ------------------------------------------------------------------ previsão dos próximos meses
+/**
+ * Previsão por mês do calendário, olhando o dinheiro que entra e sai do saldo (fluxo de caixa):
+ *  + salário previsto (não registrado) e entradas agendadas
+ *  − despesas fixas ainda não pagas (parcelados no saldo respeitam as parcelas restantes)
+ *  − faturas de cartão que vencem no mês (compras e parcelas já lançadas)
+ *  − gastos agendados no saldo
+ *  − gastos do dia a dia estimados (média dos últimos meses), se ligado
+ *  − valor para as metas (plano do mês), quando o plano do mês ainda não foi aceito
+ * O mês atual conta só o que ainda falta acontecer, a partir do saldo de hoje.
+ */
+export function forecast(fin, months = 6, { includeVariable = true } = {}) {
+  const today = fin.today;
+  const settings = fin.data.settings;
+  const savingsPct = Rules.savingsPercent(settings.rule) / 100;
+
+  // gastos do dia a dia: média dos últimos 3 meses completos com gasto; sem histórico, projeta o mês atual
+  const cur = monthRange(today);
+  const variableIn = (from, to) => sum(fin.data.transactions.filter((t) => fin.isVariable(t) && t.competenceDay >= from && t.competenceDay <= to), (t) => t.value);
+  const past = []; let r = cur;
+  for (let i = 0; i < 3; i++) { r = shiftRange(r, -1); const v = variableIn(r.from, r.to); if (v > 0) past.push(v); }
+  let variableMonthly; let variableBasis;
+  if (past.length) { variableMonthly = Math.round(sum(past, (x) => x) / past.length); variableBasis = `média de ${past.length} ${past.length === 1 ? 'mês' : 'meses'} anterior${past.length === 1 ? '' : 'es'}`; }
+  else {
+    const spent = variableIn(cur.from, today); const elapsed = today - cur.from + 1; const days = cur.to - cur.from + 1;
+    variableMonthly = Math.round(spent / elapsed * days); variableBasis = 'ritmo deste mês';
+  }
+
+  const rows = []; let balance = fin.balance;
+  let range = cur;
+  // ocorrências futuras de cada fixa (para respeitar parcelas restantes)
+  const fixedUsed = new Map();
+  for (let i = 0; i < months; i++, range = shiftRange(range, 1)) {
+    const isCurrent = i === 0;
+    const from = isCurrent ? today : range.from; const to = range.to;
+    const items = [];
+    // salário
+    fin.expectedSalaries(isCurrent ? range.from : from, to).forEach((x) => items.push({ type: 'salary', label: `Salário previsto · ${fmtShort(x.date)}`, value: x.value }));
+    // entradas e gastos agendados
+    fin.scheduled.filter((t) => t.epochDay >= (isCurrent ? range.from : from) && t.epochDay <= to).forEach((t) => {
+      if (t.kind === Kind.INCOME) items.push({ type: 'schedIn', label: `Agendado: ${t.description || 'entrada'} · ${fmtShort(t.epochDay)}`, value: t.value });
+      else if (t.cardId == null) items.push({ type: 'schedOut', label: `Agendado: ${t.description || 'gasto'} · ${fmtShort(t.epochDay)}`, value: -t.value });
+    });
+    // agendados no cartão caem na fatura correspondente
+    fin.scheduled.filter((t) => t.kind === Kind.EXPENSE && t.cardId != null).forEach((t) => {
+      const card = fin.card(t.cardId); if (!card) return;
+      const n = Math.max(1, t.installments); const vals = split(t.value, n);
+      slots(t.epochDay, card.bestDay, card.dueDay, n).forEach((s, k) => {
+        if (s.due >= from && s.due <= to) items.push({ type: 'card', label: `Agendado no ${card.name}: ${t.description || 'compra'}${n > 1 ? ` (${k + 1}/${n})` : ''}`, value: -vals[k] });
+      });
+    });
+    // fixas
+    fin.data.fixed.filter((fx) => fx.active).forEach((fx) => {
+      const [y, m] = ymd(range.from); const due = dayIn(y, m, fx.dueDay);
+      if (due < fx.startDay) return;
+      const paid = fin.data.transactions.some((t) => t.fixedId === fx.id && t.competenceDay >= range.from && t.competenceDay <= range.to);
+      if (paid) return;
+      const used = fixedUsed.get(fx.id) || 0;
+      if (fx.remaining != null && used >= fx.remaining) return;
+      fixedUsed.set(fx.id, used + 1);
+      items.push({ type: 'fixed', label: `${fx.name} · dia ${fx.dueDay}`, value: -fx.value });
+    });
+    // faturas que vencem no mês (no mês atual, também as vencidas ainda não confirmadas)
+    fin.data.invoices.filter((inv) => inv.status === InvoiceStatus.OPEN && inv.dueEpoch <= to && (isCurrent || inv.dueEpoch >= from)).forEach((inv) => {
+      const total = fin.invoiceTotal(inv); const card = fin.card(inv.cardId);
+      if (total) items.push({ type: 'card', label: `Fatura ${card?.name || 'cartão'} · vence ${fmtShort(inv.dueEpoch)}`, value: -total });
+    });
+    // gastos do dia a dia
+    if (includeVariable && variableMonthly > 0) {
+      const days = range.to - range.from + 1; const left = to - from + 1;
+      const v = isCurrent ? Math.round(variableMonthly * left / days) : variableMonthly;
+      if (v > 0) items.push({ type: 'variable', label: `Gastos do dia a dia (estimativa: ${variableBasis})`, value: -v });
+    }
+    // metas: plano do mês ainda não aceito
+    const salaryIn = items.filter((x) => x.type === 'salary').reduce((a, x) => a + x.value, 0);
+    if (salaryIn > 0 && savingsPct > 0) items.push({ type: 'savings', label: `Para as metas (${Math.round(savingsPct * 100)}% do salário)`, value: -Math.floor(salaryIn * savingsPct) });
+    if (isCurrent) {
+      // salário já registrado, mas o plano do mês ainda não foi aceito: o valor das metas ainda vai sair
+      const pend = fin.data.plans.filter((p) => p.status === PlanStatus.PENDING && p.cycleStart >= range.from && p.cycleStart <= range.to);
+      pend.forEach((p) => { const v = Math.floor(p.income * Rules.savingsPercent(p.rule) / 100); if (v > 0) items.push({ type: 'savings', label: 'Para as metas (plano do mês ainda não aceito)', value: -v }); });
+    }
+
+    const inflow = sum(items.filter((x) => x.value > 0), (x) => x.value);
+    const outflow = -sum(items.filter((x) => x.value < 0), (x) => x.value);
+    const start = balance; const result = inflow - outflow; balance += result;
+    const level = balance < 0 ? 'CRIT' : result < 0 ? 'WARN' : 'OK';
+    const reason = balance < 0 ? `O saldo fica negativo: ${fmtMoney(balance)}.`
+      : result < 0 ? `Sai mais do que entra (${fmtMoney(result)}); o saldo cobre.` : `Sobra ${fmtMoney(result)} no mês.`;
+    rows.push({ from: range.from, to: range.to, isCurrent, items, inflow, outflow, result, start, end: balance, level, reason });
+  }
+  return { rows, variableMonthly, variableBasis };
+}

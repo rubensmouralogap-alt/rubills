@@ -139,7 +139,7 @@ function render() {
       more: () => More(), entry: () => Entry(f), goal: () => GoalDetail(f, r.id), goalEdit: () => GoalEdit(f, r.id),
       card: () => CardDetail(f, r.id), cardEdit: () => CardEdit(f, r.id), invoice: () => InvoiceView(f, r.id, r.q.get('confirm') === '1'),
       plan: () => Plan(f), fixed: () => Fixed(f), categories: () => Categories(f), check: () => CheckBalance(f),
-      settings: () => SettingsView(f), backup: () => BackupView(), security: () => Security(),
+      settings: () => SettingsView(f), backup: () => BackupView(), security: () => Security(), forecast: () => Forecast(f),
     };
     view = (screens[r.name] || screens.home)();
   }
@@ -250,6 +250,14 @@ function Home(f) {
     b.installments > 0 ? row('Parcelas no cartão', $m(b.installments)) : null,
     due > 0 ? row(`Faturas a pagar até ${fmtShort(f.cycle.end)}`, $m(due)) : null,
     row('Saldo previsto no fim do mês', $m(hl.projectedEnd), { b: true, cls: hl.projectedEnd < 0 ? 'neg' : '' })),
+  (() => {
+    const fc = F.forecast(f, 4).rows.slice(1);
+    return card({ title: 'Próximos meses', onclick: () => go('forecast') },
+      fc.map((r) => h('div', { class: 'row', style: 'align-items:center' },
+        h('span', { class: 'l' }, h('span', { class: 'dot', style: `background:${healthColor(r.level)};margin-right:8px` }), MONTH_NAMES[F.ymd(r.from)[1] - 1]),
+        h('span', { class: `v b${r.end < 0 ? ' neg' : ''}` }, $m(r.end)))),
+      h('span', { class: 'small hint' }, 'Saldo previsto no fim de cada mês · ver previsão ›'));
+  })(),
   card({ title: 'Gastos por categoria' },
     cats.length ? null : h('span', { class: 'muted' }, 'Nenhum gasto neste mês ainda.'),
     cats.map((cs) => {
@@ -418,7 +426,8 @@ function History(f, filter) {
         h('button', { class: 'btn ghost', style: 'font-size:17px;color:var(--text)', onclick: () => { custom.style.display = custom.style.display === 'none' ? 'grid' : 'none'; } }, `${label} ▾`),
         h('button', { class: 'icon-btn', onclick: () => { historyRange = F.shiftRange(r, 1); render(); }, 'aria-label': 'Próximo período' }, '›')),
       custom,
-      !full || r.from !== F.monthRange(f.today).from ? h('button', { class: 'btn ghost small', onclick: () => { historyRange = F.monthRange(f.today); render(); } }, 'Voltar para o mês atual') : null);
+      !full || r.from !== F.monthRange(f.today).from ? h('button', { class: 'btn ghost small', onclick: () => { historyRange = F.monthRange(f.today); render(); } }, 'Voltar para o mês atual') : null,
+      r.from > f.today ? h('button', { class: 'btn ghost small', onclick: () => go('forecast') }, '🔮 Ver a previsão completa deste e dos próximos meses ›') : null);
 
     // ---------- receitas x despesas e saldo do período
     const sm = F.periodSummary(f.allTx, r.from, r.to);
@@ -769,6 +778,66 @@ function ruleEditor(current, cycle) {
   ]);
 }
 
+// =================================================================== previsão dos próximos meses
+const MONTH_NAMES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+const monthName = (e) => { const [y, m] = F.ymd(e); return `${MONTH_NAMES[m - 1]} de ${y}`; };
+let forecastMonths = 6; let forecastVariable = true;
+
+function Forecast(f) {
+  const fc = F.forecast(f, forecastMonths, { includeVariable: forecastVariable });
+  // barras a partir da linha do zero: positivo sobe, negativo desce
+  const maxPos = Math.max(0, ...fc.rows.map((r) => r.end)); const maxNeg = Math.max(0, ...fc.rows.map((r) => -r.end));
+  const H = 120; const span = Math.max(1, maxPos + maxNeg);
+  const upH = maxPos ? Math.max(24, Math.round(H * maxPos / span)) : 0; const downH = maxNeg ? Math.max(24, Math.round(H * maxNeg / span)) : 0;
+  const chart = h('div', { style: 'display:flex;gap:6px;padding-top:18px' },
+    fc.rows.map((r) => {
+      const color = healthColor(r.level);
+      const barUp = r.end > 0 ? Math.max(3, Math.round(upH * r.end / Math.max(1, maxPos))) : 0;
+      const barDown = r.end < 0 ? Math.max(3, Math.round(downH * -r.end / Math.max(1, maxNeg))) : 0;
+      const lbl = h('span', { style: `font-size:10px;font-weight:700;white-space:nowrap;color:${r.end < 0 ? 'var(--crit)' : 'var(--text)'}` }, compactMoney(r.end));
+      return h('div', { style: 'flex:1;display:flex;flex-direction:column;align-items:center;min-width:0' },
+        h('div', { style: `height:${upH + 14}px;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;width:100%` },
+          r.end >= 0 ? lbl : null,
+          h('div', { style: `width:100%;max-width:40px;height:${barUp}px;border-radius:6px 6px 0 0;background:${color};opacity:${r.isCurrent ? 0.6 : 1}` })),
+        h('div', { style: 'width:100%;height:1px;background:var(--muted)' }),
+        h('div', { style: `height:${downH + (maxNeg ? 14 : 0)}px;display:flex;flex-direction:column;justify-content:flex-start;align-items:center;width:100%` },
+          h('div', { style: `width:100%;max-width:40px;height:${barDown}px;border-radius:0 0 6px 6px;background:${color};opacity:${r.isCurrent ? 0.6 : 1}` }),
+          r.end < 0 ? lbl : null),
+        h('span', { class: 'small muted', style: 'margin-top:4px' }, MONTH_NAMES[F.ymd(r.from)[1] - 1].slice(0, 3)));
+    }));
+  const varBox = h('input', { type: 'checkbox', checked: forecastVariable });
+  varBox.addEventListener('change', () => { forecastVariable = varBox.checked; render(); });
+  const worst = fc.rows.find((r) => r.level === 'CRIT');
+  return screen({ title: 'Previsão', backBtn: true },
+    chips([{ value: 3, label: '3 meses' }, { value: 6, label: '6 meses' }, { value: 12, label: '12 meses' }], forecastMonths, (v) => { forecastMonths = v; render(); }).el,
+    card({},
+      h('span', { class: 'label' }, 'Saldo previsto no fim de cada mês'), chart,
+      h('span', { class: worst ? 'neg' : 'ok', style: 'font-weight:600' }, worst
+        ? `Atenção: em ${monthName(worst.from).toLowerCase()} o saldo previsto fica em ${$m(worst.end)}.`
+        : `Saldo positivo em todos os meses. Fim de ${monthName(fc.rows.at(-1).from).toLowerCase()}: ${$m(fc.rows.at(-1).end)}.`),
+      h('label', { class: 'check' }, varBox, h('span', { class: 'small' },
+        fc.variableMonthly > 0 ? `Incluir gastos do dia a dia (~${$m(fc.variableMonthly)}/mês, ${fc.variableBasis})` : 'Incluir gastos do dia a dia (ainda sem histórico para estimar)'))),
+    fc.rows.map((r) => {
+      const details = h('div', { style: 'display:none;flex-direction:column;gap:4px;border-top:1px solid var(--line);padding-top:8px' },
+        r.items.length ? [...r.items].sort((a, b) => b.value - a.value).map((x) => row(x.label, `${x.value > 0 ? '+ ' : '− '}${$m(Math.abs(x.value))}`, { cls: x.value > 0 ? 'pos' : '' }))
+          : h('span', { class: 'small muted' }, 'Nada previsto.'));
+      return card({ onclick: () => { details.style.display = details.style.display === 'none' ? 'flex' : 'none'; } },
+        h('div', { class: 'row', style: 'align-items:center' }, h('h2', {}, `${monthName(r.from)}${r.isCurrent ? ' (restante)' : ''}`),
+          h('span', { class: 'health small', style: `color:${healthColor(r.level)}` }, h('span', { class: 'dot', style: `background:${healthColor(r.level)}` }), healthName(r.level))),
+        h('span', { class: 'small' }, r.reason),
+        row(r.isCurrent ? 'Saldo hoje' : 'Saldo no início', $m(r.start)),
+        row('Entra', `+ ${$m(r.inflow)}`, { cls: 'pos' }),
+        row('Sai', `− ${$m(r.outflow)}`),
+        row('Saldo no fim do mês', $m(r.end), { b: true, cls: r.end < 0 ? 'neg' : '' }),
+        h('span', { class: 'small hint' }, 'Toque para ver os detalhes'),
+        details);
+    }),
+    h('p', { class: 'small muted' }, 'Como é calculado: parte do saldo de hoje e soma o salário previsto e as entradas agendadas. Desconta as fixas não pagas, as faturas que vencem em cada mês (com as parcelas já lançadas), os gastos agendados, a estimativa do dia a dia e o valor para as metas pela sua regra de divisão. É uma previsão: compras novas no cartão e imprevistos mudam o resultado.'));
+}
+const compactMoney = (c) => { const v = c / 100; const a = Math.abs(v);
+  const s = a >= 1000 ? `${(a / 1000).toFixed(a >= 10000 ? 0 : 1).replace('.', ',')} mil` : a.toFixed(0);
+  return `${v < 0 ? '-' : ''}${s}`; };
+
 // =================================================================== M3 fixas
 function Fixed(f) {
   const list = f.fixedFor(f.cycle);
@@ -864,6 +933,7 @@ function CheckBalance(f) {
 // =================================================================== Mais, configurações, backup, segurança
 function More() {
   const items = [
+    ['🔮', 'Previsão', 'forecast', 'Saúde financeira dos próximos meses'],
     ['📊', 'Plano do mês', 'plan', 'Regra de divisão e sugestão para as metas'],
     ['📌', 'Despesas fixas', 'fixed', 'Contas do mês, pagas e a pagar'],
     ['🔄', 'Conferir saldo', 'check', 'Corrigir o saldo com o valor do banco'],
@@ -875,7 +945,7 @@ function More() {
   return screen({ title: 'Mais', tab: 'more' },
     h('div', { class: 'list' }, items.map(([e, t, r, s]) => h('div', { class: 'item', onclick: () => go(r) },
       h('span', { class: 'em' }, e), h('div', { class: 'mid' }, h('div', { class: 't' }, t), h('div', { class: 's' }, s)), h('span', { class: 'muted' }, '›')))),
-    h('p', { class: 'small muted', style: 'text-align:center' }, 'Rubills web 1.4 · seus dados ficam só neste aparelho'));
+    h('p', { class: 'small muted', style: 'text-align:center' }, 'Rubills web 1.5 · seus dados ficam só neste aparelho'));
 }
 
 function SettingsView(f) {

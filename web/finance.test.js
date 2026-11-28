@@ -112,3 +112,35 @@ t('expectedSalaries', () => {
   const f1 = new F.Finance({ ...base, transactions: [sal] }, d('2026-11-27'));
   assert.equal(f1.expectedSalaries(d('2026-11-01'), d('2026-11-30')).length, 0);
 });
+t('forecast', () => {
+  const today = d('2026-11-27');
+  const settings = { onboarded: true, monthlyIncome: 300000, payday: 5, paydayBusiness: true, rule: 'Gastos:70;Poupanças:30*' };
+  const tx = (o) => ({ categoryId: null, description: '', cardId: null, invoiceId: null, groupId: null, installment: 0, installments: 0, fixedId: null, goalId: null, tag: '', ...o });
+  const data = { settings, categories: [], goals: [], plans: [],
+    cards: [{ id: 9, name: 'Nu', bestDay: 3, dueDay: 10 }],
+    invoices: [{ id: 50, cardId: 9, closingEpoch: d('2026-12-02'), dueEpoch: d('2026-12-10'), status: 'OPEN' }],
+    fixed: [{ id: 7, name: 'Aluguel', value: 120000, dueDay: 10, active: true, remaining: null, startDay: d('2026-11-09') },
+            { id: 8, name: 'Geladeira (parcelado)', value: 10000, dueDay: 15, active: true, remaining: 2, startDay: d('2026-12-07') }],
+    transactions: [
+      tx({ id: 1, kind: 'OPENING', value: 100000, epochDay: today, competenceDay: today }),
+      tx({ id: 2, kind: 'INCOME', value: 300000, epochDay: d('2026-11-09'), competenceDay: d('2026-11-09'), tag: 'SALARY' }),
+      tx({ id: 3, kind: 'EXPENSE', value: 120000, epochDay: d('2026-11-10'), competenceDay: d('2026-11-10'), fixedId: 7 }),
+      tx({ id: 4, kind: 'EXPENSE', value: 60000, epochDay: d('2026-10-15'), competenceDay: d('2026-10-15') }),
+      tx({ id: 5, kind: 'EXPENSE', value: 50000, epochDay: d('2026-11-20'), competenceDay: d('2026-11-20'), cardId: 9, invoiceId: 50 }),
+    ] };
+  const f = new F.Finance(data, today);
+  const fc = F.forecast(f, 4);
+  assert.equal(fc.variableMonthly, 60000); // só outubro tem gasto do dia a dia
+  const [nov, dez, jan, fev] = fc.rows;
+  assert.equal(nov.start, f.balance);
+  assert.ok(!nov.items.some((x) => x.type === 'fixed')); // aluguel de novembro já pago
+  assert.equal(nov.items.find((x) => x.type === 'variable').value, -Math.round(60000 * 4 / 30));
+  assert.ok(dez.items.some((x) => x.type === 'salary' && x.value === 300000));
+  assert.ok(dez.items.some((x) => x.type === 'card' && x.value === -50000));
+  assert.equal(dez.items.find((x) => x.type === 'savings').value, -90000);
+  assert.equal(dez.items.filter((x) => x.type === 'fixed').length, 2);
+  assert.equal(jan.items.filter((x) => x.type === 'fixed').length, 2);
+  assert.equal(fev.items.filter((x) => x.type === 'fixed').length, 1); // parcelado acabou
+  assert.equal(dez.end, dez.start + 300000 - 50000 - 120000 - 10000 - 60000 - 90000);
+  assert.equal(fev.start, jan.end);
+});
