@@ -86,3 +86,19 @@ t('scheduledIgnoredUntilConfirmed', () => {
   assert.equal(f.balance, 100000); assert.equal(f.health().spent, 0); assert.equal(f.scheduled.length, 1); assert.equal(f.scheduledDue.length, 0);
   assert.equal(new F.Finance({ ...base, transactions: [mk({ scheduled: true })] }, d('2026-11-30')).scheduledDue.length, 1);
 });
+t('periodSummary', () => {
+  assert.deepEqual(F.monthRange(d('2026-11-27')), { from: d('2026-11-01'), to: d('2026-11-30') });
+  assert.deepEqual(F.shiftRange(F.monthRange(d('2026-12-15')), 1), { from: d('2027-01-01'), to: d('2027-01-31') });
+  assert.deepEqual(F.shiftRange(F.monthRange(d('2027-03-15')), -1), { from: d('2027-02-01'), to: d('2027-02-28') });
+  assert.deepEqual(F.shiftRange({ from: d('2026-11-10'), to: d('2026-11-16') }, 1), { from: d('2026-11-17'), to: d('2026-11-23') });
+  const mk = (o) => ({ categoryId: null, tag: '', competenceDay: d('2026-11-10'), ...o });
+  const s = F.periodSummary([
+    mk({ kind: 'INCOME', value: 300000 }), mk({ kind: 'OPENING', value: 50000 }),
+    mk({ kind: 'EXPENSE', value: 100000, categoryId: 1 }), mk({ kind: 'EXPENSE', value: 5000, cardId: 1, categoryId: 2 }),
+    mk({ kind: 'EXPENSE', value: 999, tag: 'DEBT' }), mk({ kind: 'CARD_PAYMENT', value: 5000 }),
+    mk({ kind: 'GOAL_DEPOSIT', value: 20000 }), mk({ kind: 'EXPENSE', value: 7000, scheduled: true }),
+    mk({ kind: 'EXPENSE', value: 1, competenceDay: d('2026-12-01') }),
+  ], d('2026-11-01'), d('2026-11-30'));
+  assert.equal(s.income, 300000); assert.equal(s.expense, 105000); assert.equal(s.balance, 195000);
+  assert.equal(s.saved, 20000); assert.equal(s.scheduledExpense, 7000); assert.equal(s.expenseByCategory[0].categoryId, 1);
+});

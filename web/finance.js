@@ -360,3 +360,33 @@ export class Finance {
   }
   goalHistory(goalId) { return this.data.transactions.filter((t) => t.goalId === goalId).sort((a, b) => b.epochDay - a.epochDay); }
 }
+
+// ------------------------------------------------------------------ extrato por período
+/** Do primeiro ao último dia do mês da data. */
+export function monthRange(e) { const [y, m] = ymd(e); return { from: ed(y, m, 1), to: ed(y, m, dim(y, m)) }; }
+/** Mesmo período deslocado: mês inteiro anda um mês; outros períodos andam o próprio tamanho. */
+export function shiftRange(r, dir) {
+  const [fy, fm, fd] = ymd(r.from); const full = fd === 1 && ymd(r.to + 1)[2] === 1 && ymd(r.to)[1] === fm && ymd(r.to)[0] === fy;
+  if (full) { const [y, m] = addMonths(fy, fm, dir); return monthRange(ed(y, m, 1)); }
+  const len = r.to - r.from + 1; return { from: r.from + dir * len, to: r.to + dir * len };
+}
+/**
+ * Receitas e despesas do período (agendados ficam de fora até serem confirmados).
+ * Receitas = entradas (sem o saldo inicial). Despesas = gastos no saldo e no cartão, pela data de competência.
+ * Guardar em metas é transferência: aparece à parte e não entra no saldo do mês.
+ */
+export function periodSummary(txs, from, to) {
+  const inRange = txs.filter((t) => t.competenceDay >= from && t.competenceDay <= to);
+  const real = inRange.filter((t) => !t.scheduled);
+  const incomes = real.filter((t) => t.kind === Kind.INCOME);
+  const expenses = real.filter((t) => t.kind === Kind.EXPENSE && t.tag !== Tag.DEBT);
+  const by = (list) => { const m = new Map(); list.forEach((t) => m.set(t.categoryId ?? null, (m.get(t.categoryId ?? null) || 0) + t.value));
+    return [...m.entries()].map(([categoryId, value]) => ({ categoryId, value })).sort((a, b) => b.value - a.value); };
+  const income = sum(incomes, (t) => t.value); const expense = sum(expenses, (t) => t.value);
+  const saved = sum(real, (t) => (t.kind === Kind.GOAL_DEPOSIT ? t.value : t.kind === Kind.GOAL_WITHDRAW ? -t.value : 0));
+  const sched = inRange.filter((t) => t.scheduled);
+  return { income, expense, balance: income - expense, saved, incomeByCategory: by(incomes), expenseByCategory: by(expenses),
+    scheduledCount: sched.length,
+    scheduledIncome: sum(sched.filter((t) => t.kind === Kind.INCOME), (t) => t.value),
+    scheduledExpense: sum(sched.filter((t) => t.kind === Kind.EXPENSE), (t) => t.value) };
+}

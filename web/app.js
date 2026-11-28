@@ -350,7 +350,7 @@ function confirmScheduled(f, t) {
 
 // =================================================================== M9 extrato
 const FILTERS = [['all', 'Todos'], ['expense', 'Gastos'], ['income', 'Entradas'], ['sched', 'Agendados'], ['goal', 'Metas'], ['card', 'Cartão'], ['uncat', 'Sem categoria']];
-let historyCycle = null;
+let historyRange = null;
 
 function txTitle(f, t) {
   if (t.description) return t.description;
@@ -372,33 +372,74 @@ function txItem(f, t, onclick) {
 }
 
 function History(f, filter) {
-  if (!historyCycle) historyCycle = f.cycle;
-  const c = historyCycle;
+  if (!historyRange) historyRange = F.monthRange(f.today);
+  const r = historyRange;
   let catFilter = null;
   const listEl = h('div', { class: 'list' });
+  const summaryEl = h('div');
+  const inRange = (t) => t.competenceDay >= r.from && t.competenceDay <= r.to;
   const draw = () => {
-    const list = f.allTx.filter((t) => (filter === 'uncat' || F.inCycle(c, t.competenceDay)) && ({
+    const list = f.allTx.filter((t) => (filter === 'uncat' || inRange(t)) && ({
       sched: !!t.scheduled,
       expense: t.kind === Kind.EXPENSE, income: t.kind === Kind.INCOME || t.kind === Kind.OPENING, goal: t.goalId != null,
       card: t.cardId != null, uncat: t.kind === Kind.EXPENSE && t.categoryId == null && t.tag === Tag.NONE && !t.scheduled,
     }[filter] ?? true) && (catFilter == null || t.categoryId === catFilter))
-      .sort((a, b) => b.competenceDay - a.competenceDay || b.id - a.id);
+      .sort((x, y) => y.competenceDay - x.competenceDay || y.id - x.id);
     listEl.replaceChildren(...(list.length ? list.map((t) => txItem(f, t, () => (t.scheduled && t.epochDay <= f.today ? confirmScheduled(f, t) : editTx(f, t)))) : [empty('Nenhum lançamento aqui.')]));
-    listEl.style.display = '';
   };
   const typeChips = chips(FILTERS.map(([v, l]) => ({ value: v, label: l })), filter, (v) => go(`history?f=${v}`));
-  const cats = chips(f.data.categories.filter((x) => !x.archived).map((x) => ({ value: x.id, label: `${x.emoji} ${x.name}` })), null, (v) => {
+  const activeCats = f.data.categories.filter((x) => !x.archived);
+  const cats = chips(activeCats.map((x) => ({ value: x.id, label: `${x.emoji} ${x.name}` })), null, (v) => {
     catFilter = catFilter === v ? null : v;
-    [...cats.el.children].forEach((b) => b.classList.toggle('on', false));
-    if (catFilter != null) [...cats.el.children][f.data.categories.filter((x) => !x.archived).findIndex((x) => x.id === catFilter)].classList.add('on');
+    [...cats.el.children].forEach((btn, i) => btn.classList.toggle('on', activeCats[i].id === catFilter));
     draw();
   });
   draw();
-  const nav = filter === 'uncat' ? null : h('div', { class: 'row', style: 'align-items:center' },
-    h('button', { class: 'icon-btn', onclick: () => { historyCycle = F.prevCycle(c, f.payday); render(); } }, '‹'),
-    h('b', {}, `${fmtDate(c.start)} a ${fmtDate(c.end)}`),
-    h('button', { class: 'icon-btn', onclick: () => { historyCycle = F.nextCycle(c, f.payday); render(); } }, '›'));
-  return screen({ title: 'Extrato', tab: 'history', fab: fabBtn('+ Lançar', () => go('entry')) }, nav, typeChips.el, cats.el, listEl);
+
+  // ---------- período (editável; padrão: mês do 1º ao último dia)
+  let periodEl = null;
+  if (filter !== 'uncat') {
+    const [y, m] = F.ymd(r.from); const full = r.from === F.monthRange(r.from).from && r.to === F.monthRange(r.from).to;
+    const MONTHS = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+    const label = full ? `${MONTHS[m - 1]} de ${y}` : `${fmtDate(r.from)} a ${fmtDate(r.to)}`;
+    const fromIn = dateInput(r.from); const toIn = dateInput(r.to);
+    const custom = h('div', { class: 'two', style: 'display:none' }, field('De', fromIn), field('Até', toIn));
+    const apply = () => {
+      if (!fromIn.value || !toIn.value) return;
+      let a1 = F.isoToEd(fromIn.value); let b1 = F.isoToEd(toIn.value); if (a1 > b1) [a1, b1] = [b1, a1];
+      historyRange = { from: a1, to: b1 }; render();
+    };
+    fromIn.addEventListener('change', apply); toIn.addEventListener('change', apply);
+    periodEl = h('div', { style: 'display:flex;flex-direction:column;gap:8px' },
+      h('div', { class: 'row', style: 'align-items:center' },
+        h('button', { class: 'icon-btn', onclick: () => { historyRange = F.shiftRange(r, -1); render(); }, 'aria-label': 'Período anterior' }, '‹'),
+        h('button', { class: 'btn ghost', style: 'font-size:17px;color:var(--text)', onclick: () => { custom.style.display = custom.style.display === 'none' ? 'grid' : 'none'; } }, `${label} ▾`),
+        h('button', { class: 'icon-btn', onclick: () => { historyRange = F.shiftRange(r, 1); render(); }, 'aria-label': 'Próximo período' }, '›')),
+      custom,
+      !full || r.from !== F.monthRange(f.today).from ? h('button', { class: 'btn ghost small', onclick: () => { historyRange = F.monthRange(f.today); render(); } }, 'Voltar para o mês atual') : null);
+
+    // ---------- receitas x despesas e saldo do período
+    const sm = F.periodSummary(f.allTx, r.from, r.to);
+    const catName = (id) => { const c = f.category(id); return c ? `${c.emoji} ${c.name}` : '❔ Sem categoria'; };
+    const group = (title, total, items, cls) => {
+      const body = h('div', { style: 'display:none;flex-direction:column;gap:4px;padding:4px 0 4px 12px' },
+        items.length ? items.map((x) => row(catName(x.categoryId), $m(x.value))) : h('span', { class: 'small muted' }, 'Nada no período.'));
+      const head = h('div', { class: 'row', style: 'cursor:pointer', onclick: () => { body.style.display = body.style.display === 'none' ? 'flex' : 'none'; } },
+        h('span', {}, `${title} ▾`), h('b', { class: cls }, $m(total)));
+      return [head, body];
+    };
+    summaryEl.replaceChildren(card({},
+      group('Receitas', sm.income, sm.incomeByCategory, 'pos'),
+      group('Despesas', sm.expense, sm.expenseByCategory, ''),
+      h('div', { style: 'border-top:1px solid var(--line);margin:4px 0' }),
+      h('div', { class: 'row' }, h('b', {}, 'Saldo do período'),
+        h('b', { class: sm.balance < 0 ? 'neg' : 'pos', style: 'font-size:20px' }, $m(sm.balance))),
+      sm.balance < 0 ? h('span', { class: 'small neg' }, 'Você gastou mais do que recebeu neste período.') : null,
+      sm.saved ? h('span', { class: 'small muted' }, `Guardado nas metas no período: ${$m(sm.saved)} (não entra no saldo do período).`) : null,
+      sm.scheduledCount ? h('span', { class: 'small muted' }, `⏳ Agendados ainda não confirmados: ${sm.scheduledIncome ? `+${$m(sm.scheduledIncome)} ` : ''}${sm.scheduledExpense ? `−${$m(sm.scheduledExpense)}` : ''}`.trim()) : null,
+      h('span', { class: 'small muted' }, 'Toque em Receitas ou Despesas para ver por categoria. Compras no cartão contam na data da compra.')));
+  }
+  return screen({ title: 'Extrato', tab: 'history', fab: fabBtn('+ Lançar', () => go('entry')) }, periodEl, summaryEl, typeChips.el, cats.el, listEl);
 }
 
 function editTx(f, t) {
@@ -816,7 +857,7 @@ function More() {
   return screen({ title: 'Mais', tab: 'more' },
     h('div', { class: 'list' }, items.map(([e, t, r, s]) => h('div', { class: 'item', onclick: () => go(r) },
       h('span', { class: 'em' }, e), h('div', { class: 'mid' }, h('div', { class: 't' }, t), h('div', { class: 's' }, s)), h('span', { class: 'muted' }, '›')))),
-    h('p', { class: 'small muted', style: 'text-align:center' }, 'Rubills web 1.2 · seus dados ficam só neste aparelho'));
+    h('p', { class: 'small muted', style: 'text-align:center' }, 'Rubills web 1.3 · seus dados ficam só neste aparelho'));
 }
 
 function SettingsView(f) {
