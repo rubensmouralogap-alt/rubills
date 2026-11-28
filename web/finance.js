@@ -1,0 +1,311 @@
+// Regras de cálculo do Rubills (mesma lógica do app Android, domain/Finance.kt).
+// Datas são "epoch days" (dias desde 01/01/1970, em UTC). Valores em centavos.
+
+export const Kind = {
+  OPENING: 'OPENING', INCOME: 'INCOME', EXPENSE: 'EXPENSE',
+  GOAL_DEPOSIT: 'GOAL_DEPOSIT', GOAL_WITHDRAW: 'GOAL_WITHDRAW', CARD_PAYMENT: 'CARD_PAYMENT',
+};
+export const Tag = { NONE: '', SALARY: 'SALARY', ADJUST: 'ADJUST', UNIDENTIFIED: 'UNIDENTIFIED', DEBT: 'DEBT', PLAN: 'PLAN' };
+export const InvoiceStatus = { OPEN: 'OPEN', PAID: 'PAID', PARTIAL: 'PARTIAL', UNPAID: 'UNPAID' };
+export const PlanStatus = { PENDING: 'PENDING', ACCEPTED: 'ACCEPTED', SKIPPED: 'SKIPPED' };
+
+// ------------------------------------------------------------------ datas
+const DAY_MS = 86400000;
+export const ed = (y, m, d) => Math.floor(Date.UTC(y, m - 1, d) / DAY_MS);
+export const ymd = (e) => { const t = new Date(e * DAY_MS); return [t.getUTCFullYear(), t.getUTCMonth() + 1, t.getUTCDate()]; };
+export const dim = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+export const addMonths = (y, m, k) => { const t = (y * 12 + (m - 1)) + k; return [Math.floor(t / 12), (t % 12 + 12) % 12 + 1]; };
+export const dayIn = (y, m, day) => ed(y, m, Math.min(Math.max(day, 1), dim(y, m)));
+export const todayEd = () => { const n = new Date(); return ed(n.getFullYear(), n.getMonth() + 1, n.getDate()); };
+export const plusMonthsEd = (e, k) => { const [y, m, d] = ymd(e); const [y2, m2] = addMonths(y, m, k); return dayIn(y2, m2, d); };
+const ymKey = (e) => { const [y, m] = ymd(e); return y * 12 + (m - 1); };
+
+const pad = (n) => String(n).padStart(2, '0');
+export const fmtDate = (e) => { const [y, m, d] = ymd(e); return `${pad(d)}/${pad(m)}/${y}`; };
+export const fmtShort = (e) => { const [, m, d] = ymd(e); return `${pad(d)}/${pad(m)}`; };
+const MONTHS = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+export const fmtMonthYear = (e) => { const [y, m] = ymd(e); return `${MONTHS[m - 1]}/${y}`; };
+export const isoToEd = (s) => { const [y, m, d] = s.split('-').map(Number); return ed(y, m, d); };
+export const edToIso = (e) => { const [y, m, d] = ymd(e); return `${y}-${pad(m)}-${pad(d)}`; };
+
+// ------------------------------------------------------------------ dinheiro
+export function fmtMoney(cents) {
+  const neg = cents < 0; const a = Math.abs(Math.round(cents));
+  const reais = Math.floor(a / 100).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  const s = `R$ ${reais},${pad(a % 100)}`;
+  return neg ? `-${s}` : s;
+}
+/** "1.234,56", "1234,56", "1234.56", "R$ 30" → centavos; null se inválido. */
+export function parseMoney(input) {
+  let s = String(input ?? '').trim().replace(/R\$/g, '').replace(/\s/g, '');
+  if (!s) return null;
+  const neg = s.startsWith('-'); if (neg) s = s.slice(1);
+  const dots = (s.match(/\./g) || []).length;
+  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+  else if (dots > 1) s = s.replace(/\./g, '');
+  else if (dots === 1 && s.length - s.lastIndexOf('.') - 1 === 3) s = s.replace('.', '');
+  if (!/^\d+(\.\d+)?$/.test(s)) return null;
+  const v = Math.round(parseFloat(s) * 100);
+  return neg ? -v : v;
+}
+export const toInput = (cents) => { const a = Math.abs(cents); return `${cents < 0 ? '-' : ''}${Math.floor(a / 100)},${pad(a % 100)}`; };
+export const fmtPct = (x) => `${Math.round(x * 100)}%`;
+export const ceilDiv = (a, b) => (b <= 0 || a <= 0) ? 0 : Math.ceil(a / b);
+
+// ------------------------------------------------------------------ regras de divisão
+export const Rules = {
+  presets: ['Gastos:70;Poupanças:30*', 'Necessidades:50;Desejos:30;Poupanças:20*', 'Gastos:80;Poupanças:20*'],
+  parse(rule) {
+    return rule.split(';').map((p) => p.trim()).filter(Boolean).map((p) => {
+      const savings = p.endsWith('*'); const c = savings ? p.slice(0, -1) : p; const i = c.lastIndexOf(':');
+      if (i <= 0) return null; const pct = parseInt(c.slice(i + 1), 10); if (Number.isNaN(pct)) return null;
+      return { name: c.slice(0, i).trim(), percent: pct, savings };
+    }).filter(Boolean);
+  },
+  serialize: (bands) => bands.map((b) => `${b.name.replace(/[;:]/g, ' ')}:${b.percent}${b.savings ? '*' : ''}`).join(';'),
+  savingsPercent: (rule) => Rules.parse(rule).filter((b) => b.savings).reduce((a, b) => a + b.percent, 0),
+  label: (rule) => Rules.parse(rule).map((b) => b.percent).join('/'),
+  validate(bands) {
+    const sum = bands.reduce((a, b) => a + b.percent, 0);
+    if (bands.length < 2 || bands.length > 4) return 'Use de 2 a 4 faixas.';
+    if (bands.some((b) => !(b.percent > 0))) return 'Cada faixa precisa ter mais de 0%.';
+    if (bands.some((b) => !b.name.trim())) return 'Dê um nome a cada faixa.';
+    if (bands.filter((b) => b.savings).length !== 1) return 'Marque exatamente uma faixa como poupança.';
+    if (sum !== 100) return `As faixas somam ${sum}%. Precisam somar 100%.`;
+    return null;
+  },
+};
+
+// ------------------------------------------------------------------ ciclo do mês
+/** O mês começa no dia do salário. */
+export function cycleOf(e, payday) {
+  const [y, m] = ymd(e);
+  const thisMonth = dayIn(y, m, payday);
+  let start;
+  if (e >= thisMonth) start = thisMonth; else { const [py, pm] = addMonths(y, m, -1); start = dayIn(py, pm, payday); }
+  const [sy, sm] = ymd(start); const [ny, nm] = addMonths(sy, sm, 1);
+  return { start, end: dayIn(ny, nm, payday) - 1 };
+}
+export const prevCycle = (c, payday) => cycleOf(c.start - 1, payday);
+export const nextCycle = (c, payday) => cycleOf(c.end + 1, payday);
+export const inCycle = (c, e) => e >= c.start && e <= c.end;
+export const cycleDays = (c) => c.end - c.start + 1;
+export function dateInCycle(c, day) {
+  const [y, m] = ymd(c.start); let d = dayIn(y, m, day);
+  if (d < c.start) { const [y2, m2] = addMonths(y, m, 1); d = dayIn(y2, m2, day); }
+  return d > c.end ? c.end : d;
+}
+
+// ------------------------------------------------------------------ cartão
+/** Fechamento = melhor dia de compra − 1. */
+export const closingFor = (y, m, bestDay) => dayIn(y, m, bestDay) - 1;
+export function dueAfter(closing, dueDay) {
+  const [y, m] = ymd(closing); const d = dayIn(y, m, dueDay);
+  if (d > closing) return d; const [y2, m2] = addMonths(y, m, 1); return dayIn(y2, m2, dueDay);
+}
+/** Faturas em que cada parcela cai. A compra entra no próximo fechamento a partir da data dela. */
+export function slots(purchase, bestDay, dueDay, n) {
+  let [y, m] = ymd(purchase); [y, m] = addMonths(y, m, -1);
+  while (closingFor(y, m, bestDay) < purchase) [y, m] = addMonths(y, m, 1);
+  const out = [];
+  for (let k = 0; k < Math.max(1, n); k++) {
+    const [yk, mk] = addMonths(y, m, k); const c = closingFor(yk, mk, bestDay);
+    out.push({ closing: c, due: dueAfter(c, dueDay) });
+  }
+  return out;
+}
+/** Divide o total em parcelas; os centavos que sobram vão na primeira. */
+export function split(total, n) {
+  const c = Math.max(1, n); const base = Math.trunc(total / c); const rest = total - base * c;
+  return Array.from({ length: c }, (_, i) => (i === 0 ? base + rest : base));
+}
+
+// ------------------------------------------------------------------ sugestão do plano
+export const monthsUntil = (from, deadline) => Math.max(1, ymKey(deadline) - ymKey(from));
+const PRIORITY = { 1: 'baixa', 2: 'média', 3: 'alta' };
+
+export function suggest(goals, saved, amount, cycleStart) {
+  const active = goals.filter((g) => !g.archived && g.target - saved(g.id) > 0);
+  if (!active.length) return [];
+  if (amount <= 0) return active.map((g) => ({ goal: g, amount: 0, why: 'Não há valor para poupanças neste mês.' }));
+  const missing = Object.fromEntries(active.map((g) => [g.id, g.target - saved(g.id)]));
+  const withDl = active.filter((g) => g.deadlineDay != null);
+  const noDl = active.filter((g) => g.deadlineDay == null);
+  const months = Object.fromEntries(withDl.map((g) => [g.id, monthsUntil(cycleStart, g.deadlineDay)]));
+  const req = Object.fromEntries(withDl.map((g) => [g.id, ceilDiv(missing[g.id], months[g.id])]));
+  const reqSum = withDl.reduce((a, g) => a + req[g.id], 0);
+  const res = {}; const why = {};
+  const mes = (n) => (n === 1 ? 'mês' : 'meses');
+
+  if (reqSum >= amount) {
+    let given = 0;
+    withDl.forEach((g) => { const a = Math.floor(amount * req[g.id] / reqSum); res[g.id] = a; given += a; });
+    if (withDl.length) res[withDl[0].id] += amount - given;
+    withDl.forEach((g) => {
+      const a = res[g.id]; const m = months[g.id]; const eta = a > 0 ? ceilDiv(missing[g.id], a) : null;
+      const delay = eta != null ? Math.max(0, eta - m) : 0;
+      why[g.id] = `Faltam ${fmtMoney(missing[g.id])} em ${m} ${mes(m)}, então seriam ${fmtMoney(req[g.id])} por mês. ` +
+        `O valor do mês (${fmtMoney(amount)}) não cobre todas as metas com prazo (${fmtMoney(reqSum)}), então cada uma recebe a sua proporção: ` +
+        `${fmtMoney(amount)} × ${fmtMoney(req[g.id])} ÷ ${fmtMoney(reqSum)} = ${fmtMoney(a)}.` +
+        (eta != null ? ` Nesse ritmo, chega em ${eta} meses${delay > 0 ? ` (${delay} de atraso).` : '.'}` : '');
+    });
+    noDl.forEach((g) => { res[g.id] = 0; why[g.id] = 'Meta sem prazo. Este mês todo o valor foi para as metas com prazo.'; });
+  } else {
+    withDl.forEach((g) => {
+      const m = months[g.id]; res[g.id] = req[g.id];
+      why[g.id] = `Faltam ${fmtMoney(missing[g.id])} até ${fmtDate(g.deadlineDay)} (${m} ${mes(m)}): ` +
+        `${fmtMoney(missing[g.id])} ÷ ${m} = ${fmtMoney(req[g.id])} por mês.`;
+    });
+    const rest = amount - reqSum; const alloc = {}; let pool = rest; let open = [...noDl]; let guard = 0;
+    while (pool > 0 && open.length && guard++ < 10) {
+      const w = open.reduce((a, g) => a + g.priority, 0); const roundPool = pool;
+      const shares = open.map((g) => Math.floor(roundPool * g.priority / w));
+      shares[0] += roundPool - shares.reduce((a, b) => a + b, 0);
+      let used = 0;
+      open.forEach((g, i) => { const cap = missing[g.id] - (alloc[g.id] || 0); const give = Math.min(shares[i], cap); alloc[g.id] = (alloc[g.id] || 0) + give; used += give; });
+      pool -= used; open = open.filter((g) => missing[g.id] - (alloc[g.id] || 0) > 0);
+      if (used === 0) break;
+    }
+    const wAll = noDl.reduce((a, g) => a + g.priority, 0);
+    noDl.forEach((g) => {
+      const a = alloc[g.id] || 0; res[g.id] = a; const eta = a > 0 ? ceilDiv(missing[g.id], a) : null;
+      why[g.id] = `Meta sem prazo, prioridade ${PRIORITY[g.priority] || g.priority} (peso ${g.priority} de ${wAll}). ` +
+        `Recebe parte do que sobrou depois das metas com prazo (${fmtMoney(rest)}): ${fmtMoney(a)}.` +
+        (eta != null ? ` Faltam ${fmtMoney(missing[g.id])}; nesse ritmo, chega em ${eta} ${mes(eta)}.` : '');
+    });
+  }
+  return active.map((g) => ({ goal: g, amount: res[g.id] || 0, why: why[g.id] || '' }));
+}
+
+// ------------------------------------------------------------------ cálculos sobre os dados
+const sum = (arr, f) => arr.reduce((a, x) => a + f(x), 0);
+
+export class Finance {
+  constructor(data, today) {
+    this.data = data; this.today = today;
+    this.payday = data.settings.payday;
+    this.cycle = cycleOf(today, this.payday);
+    this.balance = sum(data.transactions, (t) => {
+      switch (t.kind) {
+        case Kind.OPENING: case Kind.INCOME: case Kind.GOAL_WITHDRAW: return t.value;
+        case Kind.EXPENSE: return t.cardId == null ? -t.value : 0;
+        case Kind.GOAL_DEPOSIT: case Kind.CARD_PAYMENT: return -t.value;
+        default: return 0;
+      }
+    });
+    this._saved = {};
+    data.transactions.forEach((t) => {
+      if (t.goalId == null) return;
+      const v = t.kind === Kind.GOAL_DEPOSIT ? t.value : t.kind === Kind.GOAL_WITHDRAW ? -t.value : 0;
+      this._saved[t.goalId] = (this._saved[t.goalId] || 0) + v;
+    });
+  }
+
+  goalSaved(id) { return this._saved[id] || 0; }
+  get totalSaved() { return sum(this.data.goals, (g) => this.goalSaved(g.id)); }
+  savedIn(c, goalId = null) {
+    return sum(this.data.transactions.filter((t) => inCycle(c, t.competenceDay) && (goalId == null ? t.goalId != null : t.goalId === goalId)),
+      (t) => (t.kind === Kind.GOAL_DEPOSIT ? t.value : t.kind === Kind.GOAL_WITHDRAW ? -t.value : 0));
+  }
+  category(id) { return this.data.categories.find((c) => c.id === id) || null; }
+  get uncategorizedCount() { return this.data.transactions.filter((t) => t.kind === Kind.EXPENSE && t.categoryId == null && t.tag === Tag.NONE).length; }
+
+  // cartões
+  card(id) { return this.data.cards.find((c) => c.id === id) || null; }
+  invoiceItems(inv) { return this.data.transactions.filter((t) => t.invoiceId === inv.id && t.kind === Kind.EXPENSE); }
+  invoiceTotal(inv) { return sum(this.invoiceItems(inv), (t) => t.value); }
+  invoicesOf(cardId) { return this.data.invoices.filter((i) => i.cardId === cardId).sort((a, b) => a.dueEpoch - b.dueEpoch); }
+  limitUsed(card) { return sum(this.data.invoices.filter((i) => i.cardId === card.id && i.status === InvoiceStatus.OPEN), (i) => this.invoiceTotal(i)); }
+  currentInvoice(card) { return this.invoicesOf(card.id).find((i) => i.status === InvoiceStatus.OPEN && i.closingEpoch >= this.today) || null; }
+  get invoicesToConfirm() { return this.data.invoices.filter((i) => i.status === InvoiceStatus.OPEN && i.dueEpoch <= this.today).sort((a, b) => a.dueEpoch - b.dueEpoch); }
+  get debt() {
+    return sum(this.data.invoices.filter((i) => i.status === InvoiceStatus.OPEN),
+      (i) => sum(this.invoiceItems(i).filter((t) => t.tag === Tag.DEBT), (t) => t.value));
+  }
+
+  // plano
+  planFor(c) { return this.data.plans.find((p) => p.cycleStart === c.start) || null; }
+  incomeFor(c) { const p = this.planFor(c); return p ? p.income : this.data.settings.monthlyIncome; }
+  ruleFor(c) { const p = this.planFor(c); return p ? p.rule : this.data.settings.rule; }
+
+  // fixas
+  fixedFor(c) {
+    return this.data.fixed.map((f) => {
+      const paid = this.data.transactions.find((t) => t.fixedId === f.id && inCycle(c, t.competenceDay)) || null;
+      if (f.startDay > c.end && !paid) return null;
+      if (!f.active && !paid) return null;
+      return { fixed: f, dueDate: dateInCycle(c, f.dueDay), paidTx: paid };
+    }).filter(Boolean).sort((a, b) => a.dueDate - b.dueDate);
+  }
+  fixedCommitment(c) { return sum(this.fixedFor(c), (s) => (s.paidTx ? s.paidTx.value : s.fixed.value)); }
+  installmentsCommitment(c) {
+    return sum(this.data.transactions.filter((t) => t.kind === Kind.EXPENSE && t.cardId != null && t.installment > 1 && t.tag === Tag.NONE && inCycle(c, t.competenceDay)), (t) => t.value);
+  }
+  isVariable(t) { return t.kind === Kind.EXPENSE && t.fixedId == null && t.installment <= 1 && (t.tag === Tag.NONE || t.tag === Tag.UNIDENTIFIED); }
+  variableSpent(c) { return sum(this.data.transactions.filter((t) => this.isVariable(t) && inCycle(c, t.competenceDay)), (t) => t.value); }
+  invoicesDueIn(c) { return this.data.invoices.filter((i) => i.status === InvoiceStatus.OPEN && i.dueEpoch <= c.end); }
+
+  budget(c = this.cycle) {
+    const income = this.incomeFor(c); const rule = this.ruleFor(c); const sp = Rules.savingsPercent(rule);
+    const savings = Math.floor(income * sp / 100); const band = income - savings;
+    const fixed = this.fixedCommitment(c); const inst = this.installmentsCommitment(c);
+    return { income, rule, savingsPercent: sp, savingsAmount: savings, spendBand: band, fixed, installments: inst, free: band - fixed - inst };
+  }
+
+  categoryBreakdown(c = this.cycle) {
+    const prev = prevCycle(c, this.payday);
+    const group = (cy) => {
+      const m = new Map();
+      this.data.transactions.filter((t) => t.kind === Kind.EXPENSE && t.tag !== Tag.DEBT && inCycle(cy, t.competenceDay))
+        .forEach((t) => m.set(t.categoryId ?? null, (m.get(t.categoryId ?? null) || 0) + t.value));
+      return m;
+    };
+    const now = group(c); const before = group(prev);
+    const keys = [...new Set([...now.keys(), ...before.keys()])];
+    return keys.map((k) => ({ categoryId: k, value: now.get(k) || 0, previous: before.get(k) || 0 }))
+      .filter((x) => x.value !== 0 || x.previous !== 0).sort((a, b) => b.value - a.value);
+  }
+
+  health() {
+    const c = this.cycle; const b = this.budget(c); const spent = this.variableSpent(c); const days = cycleDays(c);
+    const elapsed = Math.min(Math.max(this.today - c.start + 1, 1), days);
+    const left = Math.max(c.end - this.today + 1, 1);
+    const remaining = b.free - spent;
+    const perDay = remaining > 0 ? Math.floor(remaining / left) : 0;
+    const avg = Math.floor(spent / elapsed);
+    const expected = b.free * elapsed / days;
+    const pace = expected > 0 ? spent / expected : (spent > 0 ? Infinity : null);
+    const unpaidFixed = sum(this.fixedFor(c).filter((s) => !s.paidTx), (s) => s.fixed.value);
+    const dueInv = sum(this.invoicesDueIn(c), (i) => this.invoiceTotal(i));
+    const projected = this.balance - unpaidFixed - dueInv;
+    const d = this.debt; const plan = this.planFor(c); const savedNow = this.savedIn(c);
+    const fixedShare = b.income > 0 ? b.fixed / b.income : 0;
+    const pacePct = pace == null ? '' : (pace === Infinity ? 'muito' : fmtPct(pace - 1));
+    let level; let reason;
+    if (d > 0) { level = 'CRIT'; reason = `Há ${fmtMoney(d)} de dívida no cartão. Priorize quitar antes de guardar.`; }
+    else if (projected < 0) { level = 'CRIT'; reason = `Com as contas do ciclo, o saldo fica em ${fmtMoney(projected)}.`; }
+    else if (pace != null && pace > 1.15) { level = 'CRIT'; reason = `Você está gastando ${pacePct} acima do ritmo do mês.`; }
+    else if (pace != null && pace > 1.0) { level = 'WARN'; reason = `Gastos ${pacePct} acima do ritmo. Segure até ${fmtMoney(perDay)} por dia.`; }
+    else if (fixedShare > 0.5) { level = 'WARN'; reason = `As fixas levam ${fmtPct(fixedShare)} da renda.`; }
+    else if (plan && plan.status === PlanStatus.SKIPPED) { level = 'WARN'; reason = 'Você pulou o plano de poupança deste mês.'; }
+    else if (plan && plan.status === PlanStatus.ACCEPTED && savedNow < plan.savingsTarget) {
+      level = 'WARN'; reason = `Guardou ${fmtMoney(savedNow)} de ${fmtMoney(plan.savingsTarget)} planejados.`;
+    } else { level = 'OK'; reason = `Gastos dentro do ritmo. Você pode gastar ${fmtMoney(perDay)} por dia.`; }
+    return { level, reason, balance: this.balance, saved: this.totalSaved, spent, free: b.free, remainingFree: remaining,
+      perDayAllowed: perDay, avgPerDay: avg, daysLeft: left, daysElapsed: elapsed, pace, projectedEnd: projected, debt: d };
+  }
+
+  goalStatus(g) {
+    const saved = this.goalSaved(g.id); const missing = Math.max(0, g.target - saved);
+    const progress = g.target > 0 ? Math.min(1, Math.max(0, saved / g.target)) : 0;
+    const required = g.deadlineDay != null ? ceilDiv(missing, monthsUntil(this.cycle.start, g.deadlineDay)) : null;
+    const cycles = [this.cycle]; for (let i = 0; i < 2; i++) cycles.push(prevCycle(cycles[cycles.length - 1], this.payday));
+    let relevant = cycles.filter((c) => c.end >= g.createdDay); if (!relevant.length) relevant = [this.cycle];
+    const avg = Math.trunc(sum(relevant, (c) => this.savedIn(c, g.id)) / relevant.length);
+    const months = missing === 0 ? 0 : (avg > 0 ? ceilDiv(missing, avg) : null);
+    const eta = months != null ? plusMonthsEd(this.cycle.start, months) : null;
+    const onTrack = g.deadlineDay != null && eta != null ? eta <= g.deadlineDay : null;
+    return { goal: g, saved, missing, progress, requiredPerMonth: required, avgPerMonth: avg, monthsToGo: months, eta, onTrack };
+  }
+  goalHistory(goalId) { return this.data.transactions.filter((t) => t.goalId === goalId).sort((a, b) => b.epochDay - a.epochDay); }
+}

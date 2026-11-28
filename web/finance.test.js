@@ -1,0 +1,64 @@
+// Testes das regras (node web/finance.test.js). Mesmos casos do FinanceTest.kt.
+import assert from 'node:assert/strict';
+import * as F from './finance.js';
+const d = (s) => F.isoToEd(s);
+const t = (name, fn) => { try { fn(); console.log('PASS', name); } catch (e) { console.log('FAIL', name, e.message); process.exitCode = 1; } };
+
+t('money', () => {
+  assert.equal(F.parseMoney('1.234,56'), 123456); assert.equal(F.parseMoney('3000'), 300000);
+  assert.equal(F.parseMoney('3.000'), 300000); assert.equal(F.parseMoney('10.50'), 1050);
+  assert.equal(F.parseMoney('R$ 10,5'), 1050); assert.equal(F.parseMoney('abc'), null);
+  assert.equal(F.fmtMoney(123456), 'R$ 1.234,56'); assert.equal(F.fmtMoney(-5), '-R$ 0,05');
+  assert.equal(F.fmtMoney(100000000), 'R$ 1.000.000,00');
+});
+t('invoiceSlotsMatchDoc', () => {
+  let s = F.slots(d('2026-12-02'), 3, 10, 1)[0]; assert.equal(s.closing, d('2026-12-02')); assert.equal(s.due, d('2026-12-10'));
+  s = F.slots(d('2026-12-03'), 3, 10, 1)[0]; assert.equal(s.closing, d('2027-01-02')); assert.equal(s.due, d('2027-01-10'));
+  assert.deepEqual(F.slots(d('2026-11-27'), 3, 10, 3).map((x) => x.due), [d('2026-12-10'), d('2027-01-10'), d('2027-02-10')]);
+  s = F.slots(d('2026-11-20'), 28, 5, 1)[0]; assert.equal(s.closing, d('2026-11-27')); assert.equal(s.due, d('2026-12-05'));
+  s = F.slots(d('2026-02-15'), 1, 8, 1)[0]; assert.equal(s.closing, d('2026-02-28')); assert.equal(s.due, d('2026-03-08'));
+  assert.deepEqual(F.split(100, 3), [34, 33, 33]);
+});
+t('cycles', () => {
+  const c = F.cycleOf(d('2026-11-27'), 5); assert.equal(c.start, d('2026-11-05')); assert.equal(c.end, d('2026-12-04'));
+  assert.equal(F.cycleOf(d('2026-11-03'), 5).start, d('2026-10-05'));
+  const f = F.cycleOf(d('2026-03-01'), 31); assert.equal(f.start, d('2026-02-28')); assert.equal(f.end, d('2026-03-30'));
+  assert.equal(F.dateInCycle(c, 1), d('2026-12-01')); assert.equal(F.dateInCycle(c, 10), d('2026-11-10'));
+  assert.equal(F.cycleOf(d('2026-12-31'), 5).end, d('2027-01-04'));
+});
+t('rules', () => {
+  assert.equal(F.Rules.savingsPercent('Gastos:70;Poupanças:30*'), 30);
+  assert.equal(F.Rules.label(F.Rules.presets[1]), '50/30/20');
+  assert.equal(F.Rules.validate(F.Rules.parse(F.Rules.presets[1])), null);
+  assert.ok(F.Rules.validate(F.Rules.parse('A:70;B:80*;C:10')).includes('160'));
+  assert.equal(F.Rules.serialize(F.Rules.parse(F.Rules.presets[1])), F.Rules.presets[1]);
+});
+t('suggestionMatchesDoc', () => {
+  const start = d('2026-11-05');
+  const viagem = { id: 1, name: 'Viagem', target: 500000, deadlineDay: d('2027-07-30'), priority: 2, createdDay: 0 };
+  const reserva = { id: 2, name: 'Reserva', target: 1000000, deadlineDay: null, priority: 2, createdDay: 0 };
+  const saved = { 1: 0, 2: 200000 };
+  let s = F.suggest([viagem, reserva], (id) => saved[id] || 0, 90000, start);
+  assert.equal(s.find((x) => x.goal.id === 1).amount, 62500); assert.equal(s.find((x) => x.goal.id === 2).amount, 27500);
+  s = F.suggest([viagem, reserva], (id) => saved[id] || 0, 50000, start);
+  assert.equal(s.reduce((a, x) => a + x.amount, 0), 50000); assert.equal(s.find((x) => x.goal.id === 2).amount, 0);
+  const a = { id: 3, name: 'A', target: 10000, deadlineDay: null, priority: 3, createdDay: 0 };
+  const b = { id: 4, name: 'B', target: 1000000, deadlineDay: null, priority: 1, createdDay: 0 };
+  s = F.suggest([a, b], () => 0, 100000, start);
+  assert.equal(s.find((x) => x.goal.id === 3).amount, 10000); assert.equal(s.find((x) => x.goal.id === 4).amount, 90000);
+});
+t('healthAndBalance', () => {
+  const today = d('2026-11-14');
+  const tx = (o) => ({ id: Math.random(), categoryId: null, description: '', cardId: null, invoiceId: null, groupId: null,
+    installment: 0, installments: 0, fixedId: null, goalId: null, tag: '', ...o });
+  const data = { settings: { onboarded: true, monthlyIncome: 300000, payday: 5, rule: 'Gastos:70;Poupanças:30*' },
+    categories: [], fixed: [], goals: [], cards: [], invoices: [], plans: [],
+    transactions: [
+      tx({ kind: 'OPENING', value: 100000, epochDay: today, competenceDay: d('2026-11-05') }),
+      tx({ kind: 'EXPENSE', value: 33000, epochDay: today, competenceDay: today }),
+      tx({ kind: 'EXPENSE', value: 5000, epochDay: today, competenceDay: today, cardId: 1 }),
+    ] };
+  const f = new F.Finance(data, today);
+  assert.equal(f.balance, 67000);
+  const h = f.health(); assert.equal(h.free, 210000); assert.equal(h.spent, 38000); assert.equal(h.level, 'OK');
+});

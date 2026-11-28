@@ -1,8 +1,13 @@
 # Rubills 1.0
 
-App Android de finanças pessoais, offline. Feito em Kotlin + Jetpack Compose, com banco local (Room).
+App de finanças pessoais, offline, em duas versões com as mesmas funções:
 
-## Como gerar o APK
+- **Web (iPhone, Android, computador):** https://rubensmouralogap-alt.github.io/rubills/ — abra no Safari e toque em Compartilhar → "Adicionar à Tela de Início". Código em `web/`.
+- **Android nativo (APK):** Kotlin + Jetpack Compose, com banco local (Room). Código em `app/`.
+
+Os dados ficam só no aparelho. O backup (.json) é o mesmo nas duas versões.
+
+## Como gerar o APK (versão Android)
 
 ### Opção A — GitHub (sem instalar nada)
 1. Crie um repositório novo (pode ser privado) em github.com.
