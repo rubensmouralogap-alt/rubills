@@ -358,6 +358,17 @@ export class Finance {
     const onTrack = g.deadlineDay != null && eta != null ? eta <= g.deadlineDay : null;
     return { goal: g, saved, missing, progress, requiredPerMonth: required, avgPerMonth: avg, monthsToGo: months, eta, onTrack };
   }
+  /** Salários que caem no período e ainda não foram registrados (Mais → Salário). */
+  expectedSalaries(from, to) {
+    const out = [];
+    let c = cycleOf(from, this.payday); let guard = 0;
+    while (c.start <= to && guard++ < 60) {
+      const registered = this.allTx.some((t) => t.tag === Tag.SALARY && !t.scheduled && t.competenceDay === c.start);
+      if (c.start >= from && !registered) out.push({ date: c.start, value: this.incomeFor(c) });
+      c = nextCycle(c, this.payday);
+    }
+    return out;
+  }
   goalHistory(goalId) { return this.data.transactions.filter((t) => t.goalId === goalId).sort((a, b) => b.epochDay - a.epochDay); }
 }
 

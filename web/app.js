@@ -243,6 +243,8 @@ function Home(f) {
     row('Guardado nas metas', $m(hl.saved))),
   card({ title: 'Compromissos do mês', onclick: () => go('plan') },
     row('Renda', $m(b.income)),
+    !plan && f.cycle.start <= today ? h('span', { class: 'small hint', onclick: (e) => { e.stopPropagation(); go('settings'); } },
+      `Salário de ${fmtShort(f.cycle.start)} ainda não registrado · Registrar ›`) : null,
     row(`Para poupanças (${b.savingsPercent}%)`, $m(b.savingsAmount)),
     row('Despesas fixas', $m(b.fixed)),
     b.installments > 0 ? row('Parcelas no cartão', $m(b.installments)) : null,
@@ -428,6 +430,22 @@ function History(f, filter) {
         h('span', {}, `${title} ▾`), h('b', { class: cls }, $m(total)));
       return [head, body];
     };
+    // ---------- previsão: salário ainda não registrado + agendados
+    const expected = f.expectedSalaries(r.from, r.to);
+    const expTotal = expected.reduce((a, x) => a + x.value, 0);
+    let forecast = null;
+    if (expected.length || sm.scheduledCount) {
+      const projected = sm.balance + expTotal + sm.scheduledIncome - sm.scheduledExpense;
+      forecast = h('div', { style: 'display:flex;flex-direction:column;gap:6px;background:var(--surface-2);border-radius:12px;padding:10px 12px;margin-top:4px' },
+        h('span', { class: 'label' }, 'Previsto (ainda não aconteceu)'),
+        expected.map((x) => h('div', { class: 'row', style: 'cursor:pointer', onclick: () => go('settings') },
+          h('span', { class: 'l' }, `💰 Salário previsto · ${fmtShort(x.date)}`), h('span', { class: 'v pos' }, `+ ${$m(x.value)}`))),
+        sm.scheduledIncome ? row('⏳ Entradas agendadas', `+ ${$m(sm.scheduledIncome)}`, { cls: 'pos' }) : null,
+        sm.scheduledExpense ? row('⏳ Gastos agendados', `− ${$m(sm.scheduledExpense)}`) : null,
+        h('div', { class: 'row' }, h('b', {}, 'Saldo previsto do período'), h('b', { class: projected < 0 ? 'neg' : 'pos' }, $m(projected))),
+        expected.length && expected[0].date <= f.today
+          ? h('button', { class: 'btn ghost small', style: 'align-self:flex-start;padding:4px 0', onclick: () => go('settings') }, 'O salário já caiu? Registrar ›') : null);
+    }
     summaryEl.replaceChildren(card({},
       group('Receitas', sm.income, sm.incomeByCategory, 'pos'),
       group('Despesas', sm.expense, sm.expenseByCategory, ''),
@@ -436,7 +454,7 @@ function History(f, filter) {
         h('b', { class: sm.balance < 0 ? 'neg' : 'pos', style: 'font-size:20px' }, $m(sm.balance))),
       sm.balance < 0 ? h('span', { class: 'small neg' }, 'Você gastou mais do que recebeu neste período.') : null,
       sm.saved ? h('span', { class: 'small muted' }, `Guardado nas metas no período: ${$m(sm.saved)} (não entra no saldo do período).`) : null,
-      sm.scheduledCount ? h('span', { class: 'small muted' }, `⏳ Agendados ainda não confirmados: ${sm.scheduledIncome ? `+${$m(sm.scheduledIncome)} ` : ''}${sm.scheduledExpense ? `−${$m(sm.scheduledExpense)}` : ''}`.trim()) : null,
+      forecast,
       h('span', { class: 'small muted' }, 'Toque em Receitas ou Despesas para ver por categoria. Compras no cartão contam na data da compra.')));
   }
   return screen({ title: 'Extrato', tab: 'history', fab: fabBtn('+ Lançar', () => go('entry')) }, periodEl, summaryEl, typeChips.el, cats.el, listEl);
@@ -857,7 +875,7 @@ function More() {
   return screen({ title: 'Mais', tab: 'more' },
     h('div', { class: 'list' }, items.map(([e, t, r, s]) => h('div', { class: 'item', onclick: () => go(r) },
       h('span', { class: 'em' }, e), h('div', { class: 'mid' }, h('div', { class: 't' }, t), h('div', { class: 's' }, s)), h('span', { class: 'muted' }, '›')))),
-    h('p', { class: 'small muted', style: 'text-align:center' }, 'Rubills web 1.3 · seus dados ficam só neste aparelho'));
+    h('p', { class: 'small muted', style: 'text-align:center' }, 'Rubills web 1.4 · seus dados ficam só neste aparelho'));
 }
 
 function SettingsView(f) {

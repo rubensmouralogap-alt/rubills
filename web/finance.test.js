@@ -102,3 +102,13 @@ t('periodSummary', () => {
   assert.equal(s.income, 300000); assert.equal(s.expense, 105000); assert.equal(s.balance, 195000);
   assert.equal(s.saved, 20000); assert.equal(s.scheduledExpense, 7000); assert.equal(s.expenseByCategory[0].categoryId, 1);
 });
+t('expectedSalaries', () => {
+  const settings = { onboarded: true, monthlyIncome: 300000, payday: 5, paydayBusiness: true, rule: 'Gastos:70;Poupanças:30*' };
+  const base = { settings, categories: [], fixed: [], goals: [], cards: [], invoices: [], plans: [] };
+  const f0 = new F.Finance({ ...base, transactions: [] }, d('2026-11-27'));
+  assert.deepEqual(f0.expectedSalaries(d('2026-11-01'), d('2026-11-30')), [{ date: d('2026-11-09'), value: 300000 }]);
+  assert.equal(f0.expectedSalaries(d('2026-11-01'), d('2027-01-31')).length, 3);
+  const sal = { id: 1, kind: 'INCOME', value: 310000, epochDay: d('2026-11-10'), competenceDay: d('2026-11-09'), tag: 'SALARY', categoryId: null };
+  const f1 = new F.Finance({ ...base, transactions: [sal] }, d('2026-11-27'));
+  assert.equal(f1.expectedSalaries(d('2026-11-01'), d('2026-11-30')).length, 0);
+});
